@@ -52,6 +52,14 @@ pub fn explorer_age_ms() -> Option<u64> {
     None
 }
 
+/// The calling thread works a little below the interface's priority from now on (as in rf-win; the nice value is a thread's own).
+pub fn calm_thread() {
+    // SAFETY: plain system call on the current thread, no pointers
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, 5);
+    }
+}
+
 /// Milliseconds since process start (used by `RUSTYFILES_TRACE_START`).
 pub fn process_age_ms() -> u64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();

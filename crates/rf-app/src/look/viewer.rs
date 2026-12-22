@@ -196,6 +196,16 @@ mod tests {
         assert_eq!(pick(&probe("parca.stl", b"solid parca\n facet normal 0 0 1\n")).name(), "model");
         assert_eq!(pick(&probe("parca.stl", &[0; 200])).name(), "model");
         assert_eq!(pick(&probe("kup.obj", b"# Blender\nmtllib kup.mtl\nv 1 1 1\n")).name(), "model");
+        assert_eq!(pick(&probe("parca.3mf", b"PK\x03\x04\x14\0\0\x08")).name(), "model");
+        assert_eq!(pick(&probe("tarama.ply", b"ply\nformat ascii 1.0\n")).name(), "model");
+        assert_eq!(pick(&probe("ordek.glb", b"glTF\x02\0\0\0")).name(), "model");
+        assert_eq!(pick(&probe("sahne.gltf", b"{\n  \"asset\": {")).name(), "model");
+        assert_eq!(pick(&probe("sahne.fbx", b"Kaydara FBX Binary  \0\x1a\0")).name(), "model");
+        assert_eq!(pick(&probe("sahne.dae", b"<?xml version=\"1.0\"?>\n<COLLADA xmlns=\"")).name(), "model");
+        assert_eq!(pick(&probe("govde.step", b"ISO-10303-21;\nHEADER;\n")).name(), "model");
+        assert_ne!(pick(&probe("notlar.stp", b"1. first step\n")).name(), "model");
+        // (a game for a console)
+        assert_ne!(pick(&probe("oyun.3ds", &[7; 0x200])).name(), "model");
         assert_eq!(pick(&probe("main.obj", b"\x64\x86\x03\0\0\0\0\0\x12\x34")).name(), "hex");
         // a macOS "._" sidecar named like a design is not one
         assert_eq!(pick(&probe("._afis.cdr", b"\0\x05\x16\x07\0\x02\0\0")).name(), "hex");

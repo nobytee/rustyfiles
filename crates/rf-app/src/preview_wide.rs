@@ -91,6 +91,9 @@ impl Preview {
                     .size_full(),
                 )
                 .into_any_element()
+        } else if let Some(model) = self.model_view(&path, &e, real.as_ref(), cx) {
+            self.hide_host();
+            div().w(px(vw)).h(px(vh)).flex_shrink_0().overflow_hidden().rounded(theme::RADIUS).child(model).into_any_element()
         } else {
             self.hide_host();
             let thumb = self.thumb_or_hold(&dir, &e, PREVIEW_PX, cx);

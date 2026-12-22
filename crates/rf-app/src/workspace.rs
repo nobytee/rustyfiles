@@ -11991,7 +11991,13 @@ impl Render for Workspace {
         // could be under it (pane closed, a dialog or the Status Center open, palette, bulk rename)
         let overlay_open = crate::prompt::current(window, cx).is_some() || crate::conflict_dialog::current(window, cx).is_some() || self.ops.read(cx).open || self.palette.is_some() || self.quick_jump.is_some() || self.bulk.is_some() || crate::organizer::is_open(window, cx) || crate::prop_chooser::is_open(window, cx) || crate::torrent_choice::is_open(window, cx);
         let covered = !pane_shown || overlay_open || self.quick_look.is_some();
-        self.preview.update(cx, |pv, _| pv.set_occluded(covered));
+        let elsewhere = !pane_shown || self.quick_look.is_some();
+        self.preview.update(cx, |pv, _| {
+            pv.set_occluded(covered);
+            if elsewhere {
+                pv.drop_model();
+            }
+        });
         // the window the shell engine's questions belong to (issue 187: they opened behind it)
         if window.is_window_active() {
             rf_win::fileops::set_dialog_owner(crate::look::window::hwnd_of(window));
@@ -12166,6 +12172,18 @@ impl Render for Workspace {
             .on_hover(cx.listener(|this, over: &bool, _, _| {
                 if *over && this.glass_hwnd != 0 {
                     rf_win::glass::pointer_over(this.glass_hwnd);
+                }
+            }))
+            // Escape stops a 3D model the preview pane is still reading, before it does anything else (the selection stays); in the list
+            // it is an action, elsewhere in the window a key nobody took
+            .capture_action(cx.listener(|this, _: &crate::actions::ClearSelection, _, cx| {
+                if this.active_tab().read(cx).renaming.is_none() && this.preview.update(cx, |pv, cx| pv.stop_model(cx)) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() && this.preview.update(cx, |pv, cx| pv.stop_model(cx)) {
+                    cx.stop_propagation();
                 }
             }))
             .on_action(cx.listener(|this, _: &GoBack, window, cx| this.nav_history(window, cx, |v, cx| v.back(cx))))

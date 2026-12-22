@@ -192,6 +192,16 @@ pub fn explorer_age_ms() -> Option<u64> {
     Some(now.saturating_sub(start) / 10_000)
 }
 
+/// The calling thread works a little below the interface's priority from now on: what fills every processor core for a while (a large
+/// 3D model being drawn) does not hold up the window it is shown in.
+pub fn calm_thread() {
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+    // SAFETY: a plain call on the current thread
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
+}
+
 /// Milliseconds since this process was created (start-up timing).
 pub fn process_age_ms() -> u64 {
     use windows::Win32::Foundation::FILETIME;

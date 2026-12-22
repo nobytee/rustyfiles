@@ -117,6 +117,9 @@ pub struct Preview {
     /// Their diff, shown in place of one file's preview once "Karşılaştır" is pressed. It is never made unasked: two files that
     /// have nothing to do with each other would fill the pane with red and green. It goes when the selection changes.
     diff: Option<((PathBuf, PathBuf), Entity<crate::look::viewers::compare::CompareView>)>,
+    /// The 3D model shown and the file it is read from. It is read when it is selected and goes with the selection, which stops the
+    /// reading and frees what it took.
+    model: Option<(PathBuf, Entity<crate::look::viewers::model::ModelView>)>,
 }
 
 /// How long the previous picture may stand in for one that is still loading.
@@ -350,7 +353,45 @@ impl Preview {
             ts_video: None,
             pair: None,
             diff: None,
+            model: None,
         }
+    }
+
+    /// The 3D model to draw for the target; `None` for any other file.
+    fn model_view(&mut self, path: &Path, e: &Entry, real: Option<&PathBuf>, cx: &mut Context<Self>) -> Option<Entity<crate::look::viewers::model::ModelView>> {
+        // (not on a server: the whole file would be fetched)
+        if e.is_dir() || e.is_cloud_placeholder() || !rf_mesh::handles(path) || rf_win::ftp::is_remote(path) || rf_win::sftp::is_sftp(path) {
+            return None;
+        }
+        let file = real?;
+        if self.model.as_ref().is_none_or(|(f, _)| f != file) {
+            self.model = None;
+            // (under a dialog or the big preview nobody sees it: it is read once the pane is seen again)
+            if self.occluded {
+                return None;
+            }
+            let f = file.clone();
+            let view = cx.new(|cx| crate::look::viewers::model::ModelView::new(f, cx));
+            // (it may turn out to be no model: then the pane shows the type's icon)
+            cx.observe(&view, |_, v, cx| {
+                if v.read(cx).is_other_file() {
+                    cx.notify();
+                }
+            })
+            .detach();
+            self.model = Some((file.clone(), view));
+        }
+        self.model.as_ref().map(|(_, v)| v.clone()).filter(|v| !v.read(cx).is_other_file())
+    }
+
+    /// The pane is closed, or its file is shown elsewhere: a 3D model in it is let go of, also one still being read.
+    pub fn drop_model(&mut self) {
+        self.model = None;
+    }
+
+    /// Escape: a 3D model that is still being read stops. Says whether there was one.
+    pub fn stop_model(&mut self, cx: &mut Context<Self>) -> bool {
+        self.model.as_ref().is_some_and(|(_, v)| v.update(cx, |v, cx| v.stop(cx)))
     }
 
     /// The two files selected in the list, or none (issue 1915). A diff that was asked for stays only while the same two are.
@@ -437,6 +478,9 @@ impl Preview {
                     .size_full(),
                 )
                 .into_any_element()
+        } else if let Some(model) = self.model_view(&path, &e, real.as_ref(), cx) {
+            self.hide_host();
+            div().size_full().overflow_hidden().rounded(theme::RADIUS_SM).child(model).into_any_element()
         } else if let Some(text) = text {
             self.hide_host();
             div()
@@ -983,6 +1027,10 @@ impl Preview {
         if rf_win::design::is_design_ext(&ext) && !matches!(ext.as_str(), "ai" | "eps" | "epsf") {
             return false;
         }
+        // 3D models are drawn by our own viewer (`model_view`): Windows' handler for 3MF does not know the slicers' filament colours.
+        if rf_mesh::handles(path) {
+            return false;
+        }
         let playable = self.playable(path, e);
         match self.handlers.get(&ext) {
             Some(Some(rf_win::preview_host::HandlerLookup::Found(_))) => true,
@@ -1105,6 +1153,7 @@ impl Preview {
             self.scroll.set_offset(point(px(0.), px(0.)));
         }
         self.target = target;
+        self.model = None;
         self.changed_at = std::time::Instant::now();
         if let Some((_, e)) = &self.target {
             self.trace.selected(&e.ext, e.size);
@@ -1199,7 +1248,7 @@ impl Preview {
         if let Some((path, e)) = self.target.clone() {
             // pictures, sound, video and the other pictured files inside an archive: extracted, then the thumbnail, a Windows preview
             // handler and our player all work on the copy
-            let shown = icons::has_thumbnail(&e) || matches!(icons::category(&e), Category::Video | Category::Audio);
+            let shown = icons::has_thumbnail(&e) || rf_mesh::handles(&path) || matches!(icons::category(&e), Category::Video | Category::Audio);
             if in_archive && !e.is_dir() && shown {
                 use crate::archive_view::PaneCopy;
                 match crate::archive_view::pane_copy(e.size) {
@@ -1641,6 +1690,15 @@ impl Preview {
                     )
                     .size_full(),
                 )
+                .into_any_element()
+        } else if let Some(model) = self.model_view(&path, &e, real.as_ref(), cx) {
+            self.hide_host();
+            div()
+                .w_full()
+                .map(|d| if fill { d.flex_1().min_h(px(232.)) } else { d.h(px(picture_h)) })
+                .overflow_hidden()
+                .rounded(theme::RADIUS)
+                .child(model)
                 .into_any_element()
         } else {
             self.hide_host();

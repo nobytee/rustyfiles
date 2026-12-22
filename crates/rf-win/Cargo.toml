@@ -20,7 +20,7 @@ encoding_rs = "0.8"
 rf-core.workspace = true
 rf-startup.workspace = true
 rf-convert.workspace = true
-# STL and OBJ models drawn for their thumbnails (thumbs.rs)
+# the picture saved in a 3MF model (thumbs.rs)
 rf-mesh.workspace = true
 # the glass backdrop (rf_win::glass is a re-export of it)
 rf-glass.workspace = true

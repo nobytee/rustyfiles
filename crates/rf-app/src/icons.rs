@@ -234,7 +234,7 @@ pub fn has_sure_thumbnail(e: &Entry) -> bool {
         return false;
     }
     matches!(category(e), Category::Image | Category::Video | Category::Pdf)
-        || matches!(&*e.ext, "docx" | "pptx" | "xlsx" | "psd" | "psb" | "pdd" | "blend" | "3mf" | "stl" | "glb")
+        || matches!(&*e.ext, "docx" | "pptx" | "xlsx" | "psd" | "psb" | "pdd" | "blend")
         || rf_win::design::is_design_ext(&e.ext)
 }
 
@@ -247,8 +247,9 @@ pub fn may_have_thumbnail(e: &Entry) -> bool {
         && !e.is_cloud_placeholder()
         && !has_sure_thumbnail(e)
         && category(e) != Category::Executable
-        // (obj: a 3D model gets its picture from rf-mesh; a compiler's object file has none and keeps its icon)
-        && (&*e.ext == "obj" || rf_win::thumbs::has_provider(&e.ext) || PACKAGED_PROVIDERS.contains(&&*e.ext))
+        // (a 3D model is read when it is selected, not by being in a list: `rf_mesh::saved_picture`. A 3MF may have a small picture
+        //  of itself inside, which costs nothing.)
+        && if rf_mesh::handles_ext(&e.ext) { &*e.ext == "3mf" } else { rf_win::thumbs::has_provider(&e.ext) || PACKAGED_PROVIDERS.contains(&&*e.ext) }
 }
 
 /// Types whose thumbnail provider comes inside a packaged (MSIX) app: the registry the provider check reads does not name it, but
@@ -310,5 +311,18 @@ mod category_tests {
     fn ts_is_code_by_extension() {
         assert_eq!(category_for_ext("ts"), Category::Code);
         assert_eq!(category_for_ext("m2ts"), Category::Video);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A list must not read 3D models only by showing them; a 3MF is asked for the small picture a slicer saved in it.
+    #[test]
+    fn a_list_does_not_read_3d_models() {
+        use rf_core::{Entry, EntryKind};
+        let file = |ext: &str| Entry::new(&format!("part.{ext}"), EntryKind::File, 0, 0, 0, 0);
+        for ext in rf_mesh::EXTENSIONS {
+            assert_eq!(super::has_thumbnail(&file(ext)), *ext == "3mf", "{ext}");
+        }
     }
 }

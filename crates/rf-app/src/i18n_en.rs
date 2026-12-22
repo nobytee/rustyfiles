@@ -3656,6 +3656,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Filament", "Filament"),
     ("Rengi dosyada yok; değiştirmek için tıklayın", "The file does not say its color; click to change it"),
     ("Kaynak", "Source"),
+    ("Önizlemede 3B modeller", "3D models in the preview"),
+    ("Seçilen 3B dosyayı önizleme panelinde çizer; fareyle döndürülür. Kapalıyken yalnızca simgesi ya da metni görünür; DirectLook yine açar", "Draws the selected 3D file in the preview pane, to be turned with the mouse. Off: only its icon or its text is shown; DirectLook still opens it"),
     ("Boşluk tuşu da değiştirir", "Space switches, too"),
 ];
 

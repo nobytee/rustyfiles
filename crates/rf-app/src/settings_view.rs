@@ -397,6 +397,7 @@ const SEARCH_WORDS: &[(&str, &str)] = &[
     ("Ctrl+Shift+Esc HyperTask'i açsın", "task manager taskmgr ctrl shift esc shortcut keyboard görev yöneticisi kısayol tuş"),
     ("Klasör boyutlarını hesapla", "folder size sizes size column klasör boyutu boyut sütunu"),
     ("Küçük resimleri göster", "thumbnails previews pictures images önizleme resim görsel"),
+    ("Önizlemede 3B modeller", "3d model viewer stl 3mf obj step gcode blend preview off 3b model önizleme kapat"),
     ("Boşluk QuickLook'u açsın", "space spacebar preview quick look boşluk tuşu önizleme"),
     ("Sağ tık menüsünde her zaman tüm komutlar", "right-click context menu missing commands shift create shortcut sağ tık eksik komut kısayol oluştur"),
     ("Animasyonlar", "animation motion effects reduce animasyon hareket efekt"),
@@ -4166,6 +4167,13 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         t!("Önizlemede dosya bilgileri"),
         Some(t!("Önizlemenin altında türü, boyutu, tarihleri ve konumu gösterir")),
         sw("preview-details", p, s.preview_details, |s, v| s.preview_details = v),
+    )));
+    v.push((ag(AppearanceGroup::Preview), card(
+        p,
+        L::Rotate3d,
+        t!("Önizlemede 3B modeller"),
+        Some(t!("Seçilen 3B dosyayı önizleme panelinde çizer; fareyle döndürülür. Kapalıyken yalnızca simgesi ya da metni görünür; DirectLook yine açar")),
+        sw("preview-models", p, s.preview_models, |s, v| s.preview_models = v),
     )));
     v.push((ag(AppearanceGroup::Preview), card(
         p,

@@ -1310,6 +1310,9 @@ pub struct Settings {
     /// The file's details under its preview (type, size, dates, location, the hash button). Asked for on the rustyfiles Discord: "Hope
     /// the Properties can have an option to hide".
     pub preview_details: bool,
+    /// 3D models are drawn in the preview pane when they are selected (on). Off: the pane shows only their text or their icon, and
+    /// a large model costs nothing by being selected.
+    pub preview_models: bool,
     pub preview_autoplay_video: bool,
     pub preview_narrow_mode: NarrowPreviewMode,
     pub renderer: RendererPref,
@@ -2669,6 +2672,7 @@ impl Default for Settings {
             before_bundle: None,
             tab_terminal_button: true,
             preview_details: true,
+            preview_models: true,
             preview_autoplay_video: false,
             preview_narrow_mode: NarrowPreviewMode::Hide,
             renderer: RendererPref::Auto,

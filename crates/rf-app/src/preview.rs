@@ -359,6 +359,10 @@ impl Preview {
 
     /// The 3D model to draw for the target; `None` for any other file.
     fn model_view(&mut self, path: &Path, e: &Entry, real: Option<&PathBuf>, cx: &mut Context<Self>) -> Option<Entity<crate::look::viewers::model::ModelView>> {
+        if !draws_models(cx) {
+            self.model = None;
+            return None;
+        }
         // (not on a server: the whole file would be fetched)
         if e.is_dir() || e.is_cloud_placeholder() || !rf_mesh::handles(path) || rf_win::ftp::is_remote(path) || rf_win::sftp::is_sftp(path) {
             return None;
@@ -1028,6 +1032,7 @@ impl Preview {
             return false;
         }
         // 3D models are drawn by our own viewer (`model_view`): Windows' handler for 3MF does not know the slicers' filament colours.
+        // (nor with that switched off: another program would read the model instead)
         if rf_mesh::handles(path) {
             return false;
         }
@@ -1248,7 +1253,7 @@ impl Preview {
         if let Some((path, e)) = self.target.clone() {
             // pictures, sound, video and the other pictured files inside an archive: extracted, then the thumbnail, a Windows preview
             // handler and our player all work on the copy
-            let shown = icons::has_thumbnail(&e) || rf_mesh::handles(&path) || matches!(icons::category(&e), Category::Video | Category::Audio);
+            let shown = icons::has_thumbnail(&e) || (draws_models(cx) && rf_mesh::handles(&path)) || matches!(icons::category(&e), Category::Video | Category::Audio);
             if in_archive && !e.is_dir() && shown {
                 use crate::archive_view::PaneCopy;
                 match crate::archive_view::pane_copy(e.size) {
@@ -1888,6 +1893,11 @@ pub(crate) fn group(n: u64) -> String {
         out.push(c);
     }
     out
+}
+
+/// Whether the pane draws 3D models itself (Settings › Files › Preview pane).
+fn draws_models(cx: &App) -> bool {
+    cx.global::<crate::settings::Settings>().preview_models
 }
 
 thread_local! {

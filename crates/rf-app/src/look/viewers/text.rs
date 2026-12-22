@@ -161,14 +161,21 @@ pub(crate) fn syntax_highlight(path: &Path, text: &str, dark: bool) -> Option<Sp
 
 impl TextView {
     fn new(path: &Path, cx: &mut Context<Self>) -> Self {
+        Self::of(path, TextFile::open(path), true, cx)
+    }
+
+    /// `coloured`: the file at `path` is this text, and may be coloured as code.
+    pub(crate) fn of(path: &Path, file: std::io::Result<TextFile>, coloured: bool, cx: &mut Context<Self>) -> Self {
+        // (the preview pane of the main window shows one, too, and only DirectLook reads its settings when it starts)
+        crate::look::config::get(cx);
         let list = ListState::new(0, ListAlignment::Top, px(400.));
         let mut v = Self { file: None, error: None, list, spans: Default::default(), _tasks: Vec::new(), hoff: 0., cols: Default::default(), view_w: Default::default(), sel: None, dragging: false, copying: None };
-        match TextFile::open(path) {
+        match file {
             Ok(f) => {
                 let f = Arc::new(f);
                 v.file = Some(f.clone());
                 v.index(f.clone(), cx);
-                if f.len() <= HIGHLIGHT_MAX {
+                if coloured && f.len() <= HIGHLIGHT_MAX {
                     v.highlight(path, cx);
                 }
             }
@@ -285,14 +292,14 @@ impl TextView {
         }
     }
 
-    fn select_all(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn select_all(&mut self, cx: &mut Context<Self>) {
         self.sel = Some(Selection::all());
         cx.notify();
     }
 
     /// Puts the selected text on the clipboard; false when nothing is selected. The text is read from the file on a background
     /// thread: a selection can be the whole of a large log.
-    fn copy(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn copy(&mut self, cx: &mut Context<Self>) -> bool {
         let (Some(file), Some(sel)) = (self.file.clone(), self.sel) else { return false };
         if sel.is_empty() {
             return false;

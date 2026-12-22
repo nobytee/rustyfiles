@@ -249,7 +249,7 @@ pub fn may_have_thumbnail(e: &Entry) -> bool {
         && category(e) != Category::Executable
         // (a 3D model is read when it is selected, not by being in a list: `rf_mesh::saved_picture`. A 3MF may have a small picture
         //  of itself inside, which costs nothing.)
-        && if rf_mesh::handles_ext(&e.ext) { &*e.ext == "3mf" } else { rf_win::thumbs::has_provider(&e.ext) || PACKAGED_PROVIDERS.contains(&&*e.ext) }
+        && if rf_mesh::handles_ext(&e.ext) { rf_mesh::may_have_picture(&e.ext) } else { rf_win::thumbs::has_provider(&e.ext) || PACKAGED_PROVIDERS.contains(&&*e.ext) }
 }
 
 /// Types whose thumbnail provider comes inside a packaged (MSIX) app: the registry the provider check reads does not name it, but
@@ -316,13 +316,13 @@ mod category_tests {
 
 #[cfg(test)]
 mod tests {
-    /// A list must not read 3D models only by showing them; a 3MF is asked for the small picture a slicer saved in it.
+    /// A list must not read 3D models only by showing them; a 3MF, a Blender file and G-code are asked for the small picture saved in them.
     #[test]
     fn a_list_does_not_read_3d_models() {
         use rf_core::{Entry, EntryKind};
         let file = |ext: &str| Entry::new(&format!("part.{ext}"), EntryKind::File, 0, 0, 0, 0);
         for ext in rf_mesh::EXTENSIONS {
-            assert_eq!(super::has_thumbnail(&file(ext)), *ext == "3mf", "{ext}");
+            assert_eq!(super::has_thumbnail(&file(ext)), matches!(*ext, "3mf" | "blend" | "gcode" | "gco" | "bgcode"), "{ext}");
         }
     }
 }

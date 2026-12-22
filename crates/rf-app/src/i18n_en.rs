@@ -3652,5 +3652,10 @@ pub const EN: &[(&str, &str)] = &[
     ("üçgen", "triangles"),
     ("Görünümü sıfırla", "Reset the view"),
     ("Yukarı eksenini değiştir (Y/Z)", "Swap the up axis (Y/Z)"),
+    ("3B görünüm", "3D view"),
+    ("Filament", "Filament"),
+    ("Rengi dosyada yok; değiştirmek için tıklayın", "The file does not say its color; click to change it"),
+    ("Kaynak", "Source"),
+    ("Boşluk tuşu da değiştirir", "Space switches, too"),
 ];
 

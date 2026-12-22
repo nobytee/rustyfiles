@@ -88,7 +88,7 @@ pub(crate) fn row_text(bytes: &[u8], row: usize) -> (String, String, String) {
 }
 
 impl HexView {
-    fn new(path: &Path) -> Self {
+    pub(crate) fn new(path: &Path) -> Self {
         let (bytes, total, error) = match read_head(path) {
             Ok((b, t)) => (b, t, None),
             Err(e) => (Vec::new(), 0, Some(e.to_string())),

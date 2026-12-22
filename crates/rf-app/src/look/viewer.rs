@@ -203,6 +203,7 @@ mod tests {
         assert_eq!(pick(&probe("sahne.fbx", b"Kaydara FBX Binary  \0\x1a\0")).name(), "model");
         assert_eq!(pick(&probe("sahne.dae", b"<?xml version=\"1.0\"?>\n<COLLADA xmlns=\"")).name(), "model");
         assert_eq!(pick(&probe("govde.step", b"ISO-10303-21;\nHEADER;\n")).name(), "model");
+        assert_eq!(pick(&probe("sahne.blend", b"BLENDER-v300REND")).name(), "model");
         assert_ne!(pick(&probe("notlar.stp", b"1. first step\n")).name(), "model");
         // (a game for a console)
         assert_ne!(pick(&probe("oyun.3ds", &[7; 0x200])).name(), "model");

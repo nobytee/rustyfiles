@@ -2,6 +2,9 @@
 //! moved with the right or middle button or Shift; a double click brings the first look back. Read and drawn by `rf-mesh` on the
 //! processor, off the UI thread: while the model moves with one sample a pixel, then once more with smooth edges.
 //!
+//! What is written in the file can be read instead: the buttons at the top change between the two, and in the preview pane the space bar,
+//! once the model was clicked.
+//!
 //! A very large one is never waited for longer than it must be: a rough look at it is there before its file is read, it turns as a
 //! coarse stand-in, and one that was on the screen a moment ago comes back as it was, without its file being read again.
 
@@ -10,25 +13,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use gpui_kit::component::v_flex;
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use rf_mesh::pace::{HUGE, Have, MANY, Next, REST, SLOW, Shot, grouped, length, next_shot};
 use rf_mesh::{Camera, Mesh, Picture, Quality};
 
+use super::hex::HexView;
+use super::text::TextView;
 use crate::look::viewer::{MoreItem, Prepared, Probe, Viewer};
 use crate::t;
 use crate::theme::Palette;
 
-/// How long after the last movement the smooth picture is drawn.
-const REST: Duration = Duration::from_millis(140);
-/// A model whose smooth picture takes no longer than this is drawn smooth while it moves, too.
-const SMOOTH_WHILE_MOVING: Duration = Duration::from_millis(10);
-/// A model that takes longer than this, and has this many triangles, turns as its coarse stand-in (`Mesh::coarse`), or it would miss
-/// frames of the screen; at rest it is always drawn whole.
-const SLOW: Duration = Duration::from_millis(14);
-const MANY: usize = 300_000;
-/// From this many on the stand-in is made first, and is the first picture: the whole takes some tenths of a second to draw.
-const HUGE: usize = 3_000_000;
 
 #[derive(Default)]
 pub struct ModelViewer {
@@ -48,7 +46,7 @@ impl Viewer for ModelViewer {
     }
     fn prepare(&mut self, f: &Probe, cx: &mut App) -> Prepared {
         let path = f.path.clone();
-        self.view = Some(cx.new(|cx| ModelView::new(path, cx)));
+        self.view = Some(cx.new(|cx| ModelView::new(path, false, cx)));
         let mut p = Prepared::new((900.0, 700.0), super::file_name(&f.path));
         p.drag_by_body = false;
         p
@@ -63,6 +61,9 @@ impl Viewer for ModelViewer {
             MoreItem { label: label.into(), action: std::rc::Rc::new(move |_: &mut Window, cx: &mut App| v.update(cx, f)) }
         };
         vec![item(t!("Görünümü sıfırla"), |v, cx| v.reset(cx)), item(t!("Yukarı eksenini değiştir (Y/Z)"), |v, cx| v.swap_up(cx))]
+    }
+    fn on_key(&mut self, key: &str, mods: &Modifiers, _window: &mut Window, cx: &mut App) -> bool {
+        self.view.as_ref().is_some_and(|v| v.update(cx, |v, cx| v.text_key(key, mods, cx)))
     }
     fn cleanup(&mut self) {
         self.view = None;
@@ -79,51 +80,11 @@ enum State {
     Stopped,
 }
 
-/// What a picture was, or is to be, drawn from.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Shot {
-    camera: Camera,
-    size: (u32, u32),
-    quality: Quality,
-    /// From all triangles, not from the stand-in.
-    whole: bool,
-}
-
-#[derive(Debug, PartialEq)]
-enum Next {
-    Draw(Shot),
-    /// The smooth picture is due in this time, unless the model moves again.
-    Wait(Duration),
-    Done,
-}
-
-/// The models there are to draw from.
-#[derive(Clone, Copy)]
-struct Have {
-    whole: bool,
-    /// A rough look or the coarse stand-in.
-    rough: bool,
-    /// What the last smooth picture of the whole took.
-    cost: Option<Duration>,
-}
-
-/// What to draw next: `shown` is on the screen, `still` is how long the model has not moved.
-fn next_shot(shown: Option<Shot>, camera: Camera, size: (u32, u32), still: Duration, have: Have) -> Next {
-    let current = shown.filter(|s| s.camera == camera && s.size == size);
-    let best = Shot { camera, size, quality: Quality::Fine, whole: have.whole };
-    if current.is_some_and(|s| s.quality == Quality::Fine && (s.whole || !have.whole)) {
-        return Next::Done;
-    }
-    if have.whole && have.cost.is_some_and(|c| c <= SMOOTH_WHILE_MOVING) {
-        return Next::Draw(best);
-    }
-    let resting = still >= REST || shown.is_none();
-    if current.is_some() {
-        return if resting { Next::Draw(best) } else { Next::Wait(REST - still) };
-    }
-    // something at once, the best one after it
-    let whole = have.whole && !(have.rough && have.cost.is_none_or(|c| c > SLOW));
-    Next::Draw(Shot { quality: if resting { Quality::Fine } else { Quality::Fast }, whole, ..best })
+/// What is written in the file.
+enum Written {
+    Loading,
+    Text(Entity<TextView>),
+    Bytes(Entity<HexView>),
 }
 
 /// A model that took a while to read, as it was last on the screen.
@@ -135,6 +96,7 @@ struct Kept {
     picture: Arc<RenderImage>,
     rough: Option<Arc<Mesh>>,
     facts: Facts,
+    slots: Vec<(u32, u32)>,
 }
 
 /// Size and time of the file, and of those beside it that its colours or its shape may come from.
@@ -142,6 +104,40 @@ type Stamp = [Option<(u64, SystemTime)>; 3];
 
 /// Size and number of triangles.
 type Facts = ([f32; 3], usize);
+
+/// The colours the user gave the filaments, from the disk (DirectLook, the other viewer or VS Code may have changed them). Pictures with
+/// other ones are forgotten.
+fn take_filaments() {
+    if rf_mesh::read_filaments() {
+        forget_coloured();
+    }
+}
+
+fn forget_coloured() {
+    KEPT.lock().unwrap_or_else(|e| e.into_inner()).retain(|k| k.slots.is_empty());
+}
+
+/// A small field of a colour. (The line around it is seen on white and on black.)
+fn swatch(colour: u32, p: &Palette) -> Div {
+    div().flex_shrink_0().size(px(16.)).rounded(px(4.)).border_1().border_color(p.text_tertiary).bg(gpui_kit::rgb(colour)).cursor_pointer()
+}
+
+/// A filament is being given another colour.
+struct Choice {
+    n: u32,
+    now: u32,
+    own: Option<OwnColour>,
+}
+
+/// Any colour: chosen on a field and a strip, or written as its code.
+struct OwnColour {
+    hsv: [f32; 3],
+    code: Entity<InputState>,
+    /// Where the field and the strip are, and which of them the mouse holds.
+    places: [Bounds<Pixels>; 2],
+    held: Option<usize>,
+    _heard: Subscription,
+}
 
 /// The last ones, the newest at the end. (WHY: who looks through a folder goes back and forth, and a file of a gigabyte was read from end
 /// to end each time.) Only the picture and the stand-in, never the whole model: a few megabytes each.
@@ -204,6 +200,11 @@ pub struct ModelView {
     rough: Option<Arc<Mesh>>,
     rough_is_coarse: bool,
     facts: Option<Facts>,
+    /// The filaments the file has only numbers for, with their colours here, and the one being given another.
+    slots: Vec<(u32, u32)>,
+    choice: Option<Choice>,
+    /// Where the filaments are: a click there closes the choice by itself.
+    slots_at: Bounds<Pixels>,
     stamp: Stamp,
     /// Reading took long enough that the model is kept when another one is shown.
     worth_keeping: bool,
@@ -221,10 +222,18 @@ pub struct ModelView {
     stop_drawing: Option<Arc<AtomicBool>>,
     _coarse: Option<Task<()>>,
     _load: Task<()>,
+    /// The file's text is shown in place of the model. It is read when it is first asked for.
+    reads: bool,
+    written: Option<Written>,
+    _written: Task<()>,
+    /// In the preview pane a click gives it the keyboard, and the space bar changes between model and text. (DirectLook's window closes
+    /// with the space bar, as it opened.)
+    focus: Option<FocusHandle>,
 }
 
 impl ModelView {
-    pub fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
+    /// `keys`: the space bar is its own, see `focus`.
+    pub fn new(path: PathBuf, keys: bool, cx: &mut Context<Self>) -> Self {
         rf_mesh::calm_threads(rf_win::calm_thread);
         cx.on_release(|v: &mut Self, cx| {
             v.cancel.store(true, Ordering::Relaxed);
@@ -254,6 +263,9 @@ impl ModelView {
             rough: None,
             rough_is_coarse: false,
             facts: None,
+            slots: Vec::new(),
+            choice: None,
+            slots_at: Bounds::default(),
             stamp: Stamp::default(),
             worth_keeping: false,
             moved: None,
@@ -265,6 +277,10 @@ impl ModelView {
             stop_drawing: None,
             _coarse: None,
             _load: Task::ready(()),
+            reads: false,
+            written: None,
+            _written: Task::ready(()),
+            focus: keys.then(|| cx.focus_handle()),
         };
         v.open(cx);
         v
@@ -274,6 +290,7 @@ impl ModelView {
     fn open(&mut self, cx: &mut Context<Self>) {
         let file = self.path.clone();
         let look = cx.background_spawn(async move {
+            take_filaments();
             let stamp = stamp(&file);
             (Kept::find(&file, &stamp), stamp)
         });
@@ -290,6 +307,7 @@ impl ModelView {
                 v.rough_is_coarse = k.rough.is_some();
                 v.rough = k.rough;
                 v.facts = Some(k.facts);
+                v.slots = k.slots;
                 v.worth_keeping = true;
                 v.draw(cx);
                 cx.notify();
@@ -335,8 +353,13 @@ impl ModelView {
                             v.camera = None;
                             v.shown = None;
                         }
+                        // (read again for other colours: the one from before was drawn meanwhile, and its picture is not this one's)
+                        if v.whole.is_some() {
+                            v.shown = None;
+                        }
                         v.interrupt();
                         v.facts = Some((mesh.size(), mesh.count));
+                        v.slots = mesh.slots.clone();
                         v.worth_keeping = took >= WORTH_KEEPING;
                         if coarse.is_some() || !v.rough_is_coarse {
                             v.rough_is_coarse = coarse.is_some();
@@ -383,6 +406,337 @@ impl ModelView {
             cx.notify();
         }
         waits
+    }
+
+    /// Shows the file's text, or the model again.
+    fn read_or_look(&mut self, reads: bool, cx: &mut Context<Self>) {
+        self.reads = reads;
+        self.drag = None;
+        cx.notify();
+        if !reads || self.written.is_some() {
+            return;
+        }
+        self.written = Some(Written::Loading);
+        let path = self.path.clone();
+        let file = path.clone();
+        // (a package is taken apart for it, and a slow disk may take its time: `None` stands for bytes)
+        let read = cx.background_spawn(async move {
+            match rf_mesh::source(&file) {
+                Ok(rf_mesh::Source::File) => Some((rf_core::textload::TextFile::open(&file), true)),
+                Ok(rf_mesh::Source::Text(t)) => Some((Ok(rf_core::textload::TextFile::from_memory(&file, t)), false)),
+                Ok(rf_mesh::Source::Binary) => None,
+                Err(e) => Some((Err(e), false)),
+            }
+        });
+        self._written = cx.spawn(async move |this, cx| {
+            let text = read.await;
+            let _ = this.update(cx, |v: &mut Self, cx| {
+                v.written = Some(match text {
+                    Some((file, coloured)) => Written::Text(cx.new(|cx| TextView::of(&path, file, coloured, cx))),
+                    None => Written::Bytes(cx.new(|_| HexView::new(&path))),
+                });
+                cx.notify();
+            });
+        });
+    }
+
+    /// Ctrl+A and Ctrl+C in the text. Says whether the key was for it.
+    fn text_key(&mut self, key: &str, m: &Modifiers, cx: &mut Context<Self>) -> bool {
+        let Some(Written::Text(text)) = self.written.as_ref().filter(|_| self.reads) else { return false };
+        if !m.control || m.alt || m.shift || m.platform {
+            return false;
+        }
+        match key {
+            "a" => {
+                text.update(cx, |t, cx| t.select_all(cx));
+                true
+            }
+            "c" => text.update(cx, |t, cx| t.copy(cx)),
+            _ => false,
+        }
+    }
+
+    fn key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        let k = &ev.keystroke;
+        if self.choice.is_some() && k.key == "escape" {
+            self.choice = None;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        // (the letters of a colour's code are no commands)
+        if self.focus.is_none() || self.choice.as_ref().is_some_and(|c| c.own.is_some()) {
+            return;
+        }
+        if k.key == "space" && !k.modifiers.modified() {
+            // (a held key repeats: one change a press)
+            if !ev.is_held {
+                self.read_or_look(!self.reads, cx);
+            }
+            cx.stop_propagation();
+        } else if self.text_key(&k.key, &k.modifiers, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// Gives filament `n` another colour, here and in every file that has only its number (`None`: the program's own). The model is read
+    /// again: which of its triangles are that filament's is known only while it is read.
+    fn recolour(&mut self, n: u32, colour: Option<u32>, cx: &mut Context<Self>) {
+        self.choice = None;
+        let taken = cx.background_spawn(async move {
+            if let Err(e) = rf_mesh::save_filament(n, colour) {
+                log::warn!("look model: the colour of filament {n} is not kept: {e}");
+            }
+            forget_coloured();
+        });
+        // (a coarse stand-in has the colours of before)
+        self.rough = None;
+        self.rough_is_coarse = false;
+        self.worth_keeping = false;
+        self.cancel.store(true, Ordering::Relaxed);
+        self._load = cx.spawn(async move |this, cx| {
+            taken.await;
+            let _ = this.update(cx, |v: &mut Self, cx| {
+                v.touched = true;
+                v.shown = None;
+                v.load(cx);
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    /// The filaments of a file that has no colours for them, and under a click the colours one can have.
+    fn filaments(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let me = cx.entity().downgrade();
+        let row = h_flex().relative().flex_wrap().gap_2().text_xs().text_color(p.text_secondary).children(self.slots.iter().map(|&(n, c)| {
+            h_flex()
+                .id(("look-filament", n as usize))
+                .gap_1()
+                .items_center()
+                .cursor_pointer()
+                .child(swatch(c, p).when(self.choice.as_ref().is_some_and(|c| c.n == n), |d| d.border_color(p.accent)))
+                .child(n.to_string())
+                .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Rengi dosyada yok; değiştirmek için tıklayın")).build(w, cx))
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    v.choice = v.choice.take().is_none_or(|c| c.n != n).then_some(Choice { n, now: c, own: None });
+                    cx.notify();
+                }))
+        }));
+        let row = row.child(canvas(move |at, _, cx| drop(me.update(cx, |v, _| v.slots_at = at)), |_, _, _, _| {}).absolute().inset_0().size_full());
+        // (a click here does not turn the model)
+        v_flex().gap_2().items_start().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).children(self.choice.as_ref().map(|c| self.choice(c, p, cx))).child(row)
+    }
+
+    /// The palette, the same as in the other viewers, or the field, the strip and the code for any other colour. It lies over everything:
+    /// the preview pane is hardly wider than it is, and often lower.
+    fn choice(&self, choice: &Choice, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let n = choice.n;
+        let button = |id: &'static str, label: &'static str, first: bool| {
+            div()
+                .id(id)
+                .flex_1()
+                .py(px(4.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(p.border)
+                .when(first, |d| d.bg(p.accent).text_color(p.accent_text))
+                .when(!first, |d| d.hover(|d| d.bg(p.hover)))
+                .cursor_pointer()
+                .flex()
+                .justify_center()
+                .child(label)
+        };
+        let panel = v_flex()
+            .occlude()
+            .w(px(8. * 22. + 7. * 4. + 22.))
+            .p(px(10.))
+            .gap_2()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(p.border)
+            .shadow_lg()
+            // (a ground of its own, never one that is seen through: the model is under it)
+            .bg(if p.dark { rgb(0x2c2c2c) } else { rgb(0xffffff) })
+            .text_xs()
+            .text_color(p.text)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(cx.listener(|v, ev: &MouseDownEvent, _, cx| {
+                if !v.slots_at.contains(&ev.position) {
+                    v.choice = None;
+                    cx.notify();
+                }
+            }))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{} {n}", t!("Filament"))));
+        let panel = match &choice.own {
+            None => panel
+                .child(h_flex().flex_wrap().gap_1().children(rf_mesh::FILAMENT_COLOURS.iter().map(|&c| {
+                    swatch(c, p)
+                        .id(("look-filament-colour", c as usize))
+                        .size(px(22.))
+                        .when(c == choice.now, |d| d.border_2().border_color(p.text).shadow_md())
+                        .hover(|d| d.border_2().border_color(p.text))
+                        .on_click(cx.listener(move |v, _, _, cx| v.recolour(n, Some(c), cx)))
+                })))
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(button("look-filament-own", t!("Kendi rengim…"), false).on_click(cx.listener(|v, _, window, cx| v.own_colour(window, cx))))
+                        .child(button("look-filament-default", t!("Varsayılan"), false).on_click(cx.listener(move |v, _, _, cx| v.recolour(n, None, cx)))),
+                ),
+            Some(own) => {
+                let [hue, saturation, brightness] = own.hsv;
+                let me = cx.entity().downgrade();
+                // where it is, for the mouse
+                let place = |i: usize| {
+                    let me = me.clone();
+                    canvas(
+                        move |at, _, cx| {
+                            let _ = me.update(cx, |v, _| {
+                                if let Some(o) = v.choice.as_mut().and_then(|c| c.own.as_mut()) {
+                                    o.places[i] = at;
+                                }
+                            });
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                };
+                let mark = |x: f32, y: f32| {
+                    div().absolute().left(relative(x)).top(relative(y)).child(
+                        // (white within black, seen on every colour)
+                        div().absolute().left(px(-6.)).top(px(-6.)).size(px(12.)).rounded_full().border_1().border_color(black()).child(div().size_full().rounded_full().border_2().border_color(white())),
+                    )
+                };
+                let hold = |i: usize| {
+                    cx.listener(move |v: &mut Self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>| {
+                        cx.stop_propagation();
+                        if let Some(o) = v.choice.as_mut().and_then(|c| c.own.as_mut()) {
+                            o.held = Some(i);
+                        }
+                        v.pick(ev.position, window, cx);
+                    })
+                };
+                let full = |hue: f32| Hsla::from(gpui_kit::rgb(rf_mesh::rgb([hue, 1.0, 1.0])));
+                let sixth = |i: usize| div().flex_1().h_full().bg(linear_gradient(90., linear_color_stop(full(i as f32 / 6.0), 0.), linear_color_stop(full((i + 1) as f32 / 6.0), 1.)));
+                panel
+                    .child(
+                        div()
+                            .relative()
+                            .h(px(110.))
+                            .cursor_crosshair()
+                            .child(div().absolute().inset_0().bg(linear_gradient(90., linear_color_stop(white(), 0.), linear_color_stop(full(hue), 1.))))
+                            .child(div().absolute().inset_0().bg(linear_gradient(180., linear_color_stop(black().opacity(0.), 0.), linear_color_stop(black(), 1.))))
+                            .child(place(0))
+                            .child(mark(saturation, 1.0 - brightness))
+                            .on_mouse_down(MouseButton::Left, hold(0)),
+                    )
+                    .child(div().relative().h(px(14.)).cursor_crosshair().child(h_flex().absolute().inset_0().children((0..6).map(sixth))).child(place(1)).child(mark(hue, 0.5)).on_mouse_down(MouseButton::Left, hold(1)))
+                    .child(h_flex().gap_1().child(swatch(rf_mesh::rgb(own.hsv), p).w(px(32.)).h(px(24.))).child(div().flex_1().child(Input::new(&own.code).small())))
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(button("look-filament-take", t!("Uygula"), true).on_click(cx.listener(|v, _, _, cx| v.take_own(cx))))
+                            .child(button("look-filament-back", t!("İptal"), false).on_click(cx.listener(|v, _, _, cx| {
+                                v.choice.iter_mut().for_each(|c| c.own = None);
+                                cx.notify();
+                            }))),
+                    )
+            }
+        };
+        deferred(anchored().anchor(Anchor::BottomLeft).snap_to_window_with_margin(px(8.)).child(panel)).with_priority(2).into_any_element()
+    }
+
+    /// From the palette to the field and the strip.
+    fn own_colour(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(choice) = &mut self.choice else { return };
+        let code = cx.new(|cx| InputState::new(window, cx).default_value(rf_win::accent::to_hex(choice.now)));
+        let heard = cx.subscribe_in(&code, window, |v: &mut Self, code, ev: &InputEvent, _, cx| match ev {
+            InputEvent::PressEnter { .. } => v.take_own(cx),
+            InputEvent::Change => {
+                let written = rf_win::accent::parse_hex(&code.read(cx).value());
+                if let (Some(c), Some(o)) = (written, v.choice.as_mut().and_then(|c| c.own.as_mut()))
+                    // (the code of a colour that was just chosen on the field: a grey one would lose its place on the strip)
+                    && rf_mesh::rgb(o.hsv) != c
+                {
+                    o.hsv = rf_mesh::hsv(c);
+                    cx.notify();
+                }
+            }
+            _ => {}
+        });
+        code.update(cx, |c, cx| c.focus(window, cx));
+        choice.own = Some(OwnColour { hsv: rf_mesh::hsv(choice.now), code, places: [Bounds::default(); 2], held: None, _heard: heard });
+        cx.notify();
+    }
+
+    fn take_own(&mut self, cx: &mut Context<Self>) {
+        if let Some((n, own)) = self.choice.as_ref().and_then(|c| Some((c.n, c.own.as_ref()?))) {
+            let colour = rf_mesh::rgb(own.hsv);
+            self.recolour(n, Some(colour), cx);
+        }
+    }
+
+    /// The mouse holds the field or the strip; outside them their edge counts.
+    fn pick(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(o) = self.choice.as_mut().and_then(|c| c.own.as_mut()) else { return };
+        let Some(i) = o.held else { return };
+        let place = o.places[i];
+        let part = |v: Pixels, from: Pixels, size: Pixels| (f32::from(v - from) / f32::from(size).max(1.0)).clamp(0.0, 1.0);
+        let x = part(at.x, place.origin.x, place.size.width);
+        if i == 1 {
+            o.hsv[0] = x;
+        } else {
+            (o.hsv[1], o.hsv[2]) = (x, 1.0 - part(at.y, place.origin.y, place.size.height));
+        }
+        let (code, text) = (o.code.clone(), rf_win::accent::to_hex(rf_mesh::rgb(o.hsv)));
+        code.update(cx, |c, cx| c.set_value(text, window, cx));
+        cx.notify();
+    }
+
+    /// The buttons at the top: which axis is up (over the model only), and the two of what is shown.
+    fn switch(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let keys = self.focus.is_some();
+        let side = |reads: bool, label: &'static str, cx: &mut Context<Self>| {
+            let on = self.reads == reads;
+            div()
+                .id(label)
+                .px_2()
+                .py(px(3.))
+                .rounded(px(4.))
+                .text_color(if on { p.text } else { p.text_secondary })
+                .when(on, |d| d.bg(p.pressed))
+                .when(!on, |d| d.hover(|d| d.bg(p.hover)))
+                .when(keys, |d| d.tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Boşluk tuşu da değiştirir")).build(w, cx)))
+                .on_click(cx.listener(move |v, _, _, cx| v.read_or_look(reads, cx)))
+                .child(label)
+        };
+        h_flex()
+            .p(px(2.))
+            .gap(px(2.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(p.border)
+            .bg(p.content_bg.opacity(0.9))
+            .text_xs()
+            // (it does not turn the model below it)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(self.whole.as_ref().or(self.rough.as_ref()).filter(|_| !self.reads).map(|m| {
+                div()
+                    .id("look-up-axis")
+                    .px_2()
+                    .py(px(3.))
+                    .rounded(px(4.))
+                    .text_color(p.text_secondary)
+                    .hover(|d| d.bg(p.hover))
+                    .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Yukarı eksenini değiştir (Y/Z)")).build(w, cx))
+                    .on_click(cx.listener(|v, _, _, cx| v.swap_up(cx)))
+                    .child(if self.up.unwrap_or(m.up) == rf_mesh::Up::Y { "Y ↑" } else { "Z ↑" })
+            }))
+            .child(side(false, t!("3B görünüm"), cx))
+            .child(side(true, t!("Kaynak"), cx))
     }
 
     fn interrupt(&mut self) {
@@ -518,7 +872,7 @@ impl ModelView {
             return;
         }
         let small = (whole.tris.len() <= MANY).then(|| whole.clone());
-        Kept { path: self.path.clone(), stamp: self.stamp, shot, picture: picture.clone(), rough: self.rough.clone().or(small), facts }.keep();
+        Kept { path: self.path.clone(), stamp: self.stamp, shot, picture: picture.clone(), rough: self.rough.clone().or(small), facts, slots: self.slots.clone() }.keep();
     }
 
     fn next(&self) -> Next {
@@ -545,6 +899,7 @@ impl ModelView {
         if let Some(m) = self.whole.as_ref().or(self.rough.as_ref()) {
             self.up = Some(self.up.unwrap_or(m.up).other());
             self.reset(cx);
+            cx.notify();
         }
     }
 
@@ -620,29 +975,6 @@ fn render_image(p: Picture) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
 }
 
-/// A length with four digits that count: `12.5`, `0.0375`, `1234`. The file does not say its unit.
-fn length(v: f32) -> String {
-    if v == 0.0 {
-        return "0".into();
-    }
-    let places = (3 - v.abs().log10().floor() as i32).clamp(0, 6) as usize;
-    let s = format!("{v:.places$}");
-    if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
-}
-
-/// 1234567 as `1 234 567` (narrow spaces: a dot or a comma means something else in half of the languages).
-fn grouped(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
-            out.push('\u{202f}');
-        }
-        out.push(c);
-    }
-    out
-}
-
 impl Render for ModelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
@@ -659,20 +991,65 @@ impl Render for ModelView {
             State::Stopped => facts.push(format!("{} · {}", t!("Yükleme durduruldu"), t!("Yeniden yüklemek için tıklayın"))),
             _ => {}
         }
-        div()
+        let switch = self.switch(&p, cx);
+        let filaments = (!self.slots.is_empty()).then(|| self.filaments(&p, cx));
+        let focus = self.focus.clone();
+        let whole = div()
             .id("look-model")
             .relative()
             .size_full()
             .overflow_hidden()
             .bg(p.content_bg)
             .text_color(p.text)
+            .when_some(focus, |d, f| {
+                let to = f.clone();
+                // (also when the text below keeps the click for itself)
+                d.track_focus(&f).capture_any_mouse_down(move |_, window, cx| window.focus(&to, cx)).on_key_down(cx.listener(|v, ev: &KeyDownEvent, _, cx| v.key(ev, cx)))
+            });
+        if self.reads {
+            let text = match &self.written {
+                Some(Written::Text(t)) => t.clone().into_any_element(),
+                Some(Written::Bytes(b)) => b.clone().into_any_element(),
+                _ => div().size_full().flex().items_center().justify_center().text_color(p.text_secondary).child(t!("Yükleniyor…")).into_any_element(),
+            };
+            return whole.child(
+                v_flex()
+                    .size_full()
+                    .child(h_flex().w_full().flex_shrink_0().justify_end().p(px(8.)).child(switch))
+                    .child(div().w_full().flex_1().min_h_0().overflow_hidden().child(text)),
+            );
+        }
+        let held = me.clone();
+        whole
             .child(
                 canvas(
                     move |bounds, window, cx| {
                         let scale = window.scale_factor();
                         let _ = me.update(cx, |v, cx| v.placed(bounds, scale, cx));
                     },
-                    |_, _, _, _| {},
+                    // The window's own listeners: a drag goes on while the pointer is outside the pane or the window (the window holds the mouse
+                    // from the press), which those of the element would not hear.
+                    move |_, _, window, _| {
+                        let me = held.clone();
+                        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Capture {
+                                let _ = me.update(cx, |v, cx| {
+                                    v.dragged(ev, cx);
+                                    if ev.pressed_button.is_some() {
+                                        v.pick(ev.position, window, cx);
+                                    }
+                                });
+                            }
+                        });
+                        window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Capture {
+                                let _ = held.update(cx, |v, _| {
+                                    v.drag = None;
+                                    v.choice.iter_mut().filter_map(|c| c.own.as_mut()).for_each(|o| o.held = None);
+                                });
+                            }
+                        });
+                    },
                 )
                 .absolute()
                 .inset_0()
@@ -681,17 +1058,13 @@ impl Render for ModelView {
             .on_mouse_down(MouseButton::Left, cx.listener(|v, ev: &MouseDownEvent, _, cx| v.press(if ev.modifiers.shift { Drag::Move } else { Drag::Turn }, ev, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|v, ev: &MouseDownEvent, _, cx| v.press(Drag::Move, ev, cx)))
             .on_mouse_down(MouseButton::Middle, cx.listener(|v, ev: &MouseDownEvent, _, cx| v.press(Drag::Move, ev, cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|v, _: &MouseUpEvent, _, _| v.drag = None))
-            .on_mouse_up(MouseButton::Right, cx.listener(|v, _: &MouseUpEvent, _, _| v.drag = None))
-            .on_mouse_up(MouseButton::Middle, cx.listener(|v, _: &MouseUpEvent, _, _| v.drag = None))
-            .on_mouse_move(cx.listener(|v, ev: &MouseMoveEvent, _, cx| v.dragged(ev, cx)))
             .on_scroll(cx.listener(|v, ev: &ScrollEvent, _, cx| v.wheel(ev, cx)))
             // (while the window is being sized the last picture is stretched evenly until the next one is there)
             .when_some(self.picture.clone(), |d, im| d.child(gpui_kit::img(im).absolute().inset_0().size_full().object_fit(ObjectFit::Contain)))
             .when(self.picture.is_some() && !facts.is_empty(), |d| {
                 // (on a ground of its own: a model zoomed in runs under it)
                 let ground = p.content_bg.opacity(0.8);
-                d.child(v_flex().absolute().left(px(8.)).bottom(px(8.)).px_2().py_1().rounded(px(6.)).bg(ground).text_xs().text_color(p.text_secondary).children(facts))
+                d.child(v_flex().absolute().left(px(8.)).bottom(px(8.)).px_2().py_1().rounded(px(6.)).bg(ground).text_xs().text_color(p.text_secondary).children(filaments.map(|f| f.py_1())).children(facts))
             })
             .when(self.picture.is_none(), |d| {
                 let note = match &self.state {
@@ -701,60 +1074,16 @@ impl Render for ModelView {
                 };
                 d.child(div().absolute().inset_0().flex().items_center().justify_center().child(note))
             })
+            .child(div().absolute().top(px(8.)).right(px(8.)).child(switch))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use rf_mesh::{Camera, Quality, Up};
 
     // (not `super::*`: GPUI has a `test` macro of its own)
-    use super::{Have, KEPT_MOST, Kept, Next, REST, Shot, grouped, length, next_shot, stamp};
-
-    #[test]
-    fn a_moving_model_is_drawn_fast_and_smooth_once_it_rests() {
-        let (cam, size) = (Camera::new(Up::Z), (800, 600));
-        let shot = |quality| Shot { camera: cam, size, quality, whole: true };
-        let ms = Duration::from_millis;
-        let have = |cost: u64| Have { whole: true, rough: false, cost: Some(ms(cost)) };
-        // the first picture is the smooth one at once
-        assert_eq!(next_shot(None, cam, size, ms(0), Have { cost: None, ..have(0) }), Next::Draw(shot(Quality::Fine)));
-        let mut turned = cam;
-        turned.orbit(0.1, 0.0);
-        let after = |camera, quality| Next::Draw(Shot { camera, ..shot(quality) });
-        assert_eq!(next_shot(Some(shot(Quality::Fine)), turned, size, ms(5), have(60)), after(turned, Quality::Fast));
-        assert_eq!(next_shot(Some(shot(Quality::Fast)), cam, size, ms(40), have(60)), Next::Wait(REST - ms(40)));
-        assert_eq!(next_shot(Some(shot(Quality::Fast)), cam, size, REST, have(60)), Next::Draw(shot(Quality::Fine)));
-        assert_eq!(next_shot(Some(shot(Quality::Fine)), cam, size, REST, have(60)), Next::Done);
-        // one that is quick to draw is smooth all along
-        assert_eq!(next_shot(Some(shot(Quality::Fine)), turned, size, ms(5), have(4)), after(turned, Quality::Fine));
-        // a window of another size asks for another picture
-        assert_ne!(next_shot(Some(shot(Quality::Fine)), cam, (801, 600), REST, have(60)), Next::Done);
-    }
-
-    #[test]
-    fn a_large_model_is_shown_roughly_first_and_turns_as_its_stand_in() {
-        let (cam, size) = (Camera::new(Up::Z), (800, 600));
-        let shot = |quality, whole| Shot { camera: cam, size, quality, whole };
-        let ms = Duration::from_millis;
-        let (glimpse, both) = (Have { whole: false, rough: true, cost: None }, Have { whole: true, rough: true, cost: None });
-        // before the file is read: the rough one, and nothing after it until the whole is there
-        assert_eq!(next_shot(None, cam, size, ms(0), glimpse), Next::Draw(shot(Quality::Fine, false)));
-        assert_eq!(next_shot(Some(shot(Quality::Fine, false)), cam, size, REST, glimpse), Next::Done);
-        assert_eq!(next_shot(Some(shot(Quality::Fine, false)), cam, size, REST, both), Next::Draw(shot(Quality::Fine, true)));
-        let mut turned = cam;
-        turned.orbit(0.1, 0.0);
-        let after = |quality, whole| Next::Draw(Shot { camera: turned, ..shot(quality, whole) });
-        for cost in [None, Some(ms(400))] {
-            assert_eq!(next_shot(Some(shot(Quality::Fine, true)), turned, size, ms(5), Have { cost, ..both }), after(Quality::Fast, false));
-        }
-        // (one that turned out to be quick enough moves whole)
-        assert_eq!(next_shot(Some(shot(Quality::Fine, true)), turned, size, ms(5), Have { cost: Some(ms(12)), ..both }), after(Quality::Fast, true));
-        // a kept picture of the whole is as good as it gets while the file is not read
-        assert_eq!(next_shot(Some(shot(Quality::Fine, true)), cam, size, REST, glimpse), Next::Done);
-    }
+    use super::{KEPT_MOST, Kept, Shot, stamp};
 
     #[test]
     fn the_last_models_are_kept_until_their_file_changes_or_they_are_too_many() {
@@ -765,7 +1094,7 @@ mod tests {
         let keep = |i: usize, side: u32| {
             std::fs::write(file(i), "v 0 0 0").unwrap();
             let shot = Shot { camera: Camera::new(Up::Y), size: (side, side), quality: Quality::Fine, whole: true };
-            Kept { path: file(i), stamp: stamp(&file(i)), shot, picture: picture.clone(), rough: None, facts: ([1.0; 3], i) }.keep();
+            Kept { path: file(i), stamp: stamp(&file(i)), shot, picture: picture.clone(), rough: None, facts: ([1.0; 3], i), slots: Vec::new() }.keep();
         };
         let has = |i: usize| Kept::find(&file(i), &stamp(&file(i))).is_some();
         (0..KEPT_MOST + 1).for_each(|i| keep(i, 10));
@@ -780,14 +1109,5 @@ mod tests {
         keep(21, 3500);
         assert!(has(21) && !has(20) && !has(KEPT_MOST));
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn lengths_and_counts_are_short() {
-        for (v, s) in [(0.0, "0"), (12.5, "12.5"), (100.0, "100"), (1234.4, "1234"), (0.0375, "0.0375"), (25.396, "25.4"), (90210.0, "90210")] {
-            assert_eq!(length(v), s);
-        }
-        assert_eq!(grouped(7), "7");
-        assert_eq!(grouped(1234567), "1\u{202f}234\u{202f}567");
     }
 }

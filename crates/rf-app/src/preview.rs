@@ -371,7 +371,7 @@ impl Preview {
                 return None;
             }
             let f = file.clone();
-            let view = cx.new(|cx| crate::look::viewers::model::ModelView::new(f, cx));
+            let view = cx.new(|cx| crate::look::viewers::model::ModelView::new(f, true, cx));
             // (it may turn out to be no model: then the pane shows the type's icon)
             cx.observe(&view, |_, v, cx| {
                 if v.read(cx).is_other_file() {

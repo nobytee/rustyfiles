@@ -353,7 +353,7 @@ fn thumbnail_in(root: &Path, path: &Path, size: u32) -> Option<Bgra> {
     let made = if decodable(path) {
         open_oriented(path).ok().map(|i| fit(i, px))
     } else if rf_mesh::handles(path) {
-        // a 3D model: only the picture a slicer saved in it (drawing it would read the whole file)
+        // a 3D model: only the picture a slicer or Blender saved in it (drawing it would read the whole file)
         rf_mesh::saved_picture(path, px).and_then(|p| {
             let mut data = p.data;
             data.chunks_exact_mut(4).for_each(|c| c.swap(0, 2));
@@ -371,7 +371,7 @@ fn thumbnail_in(root: &Path, path: &Path, size: u32) -> Option<Bgra> {
 /// Whether a file with this extension can get a thumbnail.
 pub fn has_provider(ext: &str) -> bool {
     let p = Path::new("x").with_extension(ext);
-    decodable(&p) || ext == "3mf" || (!rf_mesh::handles(&p) && has_system_thumbnailer(&p))
+    decodable(&p) || rf_mesh::may_have_picture(ext) || (!rf_mesh::handles(&p) && has_system_thumbnailer(&p))
 }
 
 #[cfg(test)]

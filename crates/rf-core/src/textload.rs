@@ -61,12 +61,17 @@ pub fn detect_and_decode(bytes: &[u8]) -> (String, &'static str) {
     (s.into_owned(), enc.name())
 }
 
+enum Data {
+    File(File),
+    Memory(Vec<u8>),
+}
+
 /// Satır satır okunan metin dosyası. Satır başları arka planda dizinlenir; dizinlenmiş her
 /// satır hemen okunabilir.
 pub struct TextFile {
     path: PathBuf,
     /// Read at positions (no shared cursor): the indexer's big reads never hold up a line.
-    file: File,
+    file: Data,
     /// Lines read lately (a list asks for the same rows every frame while it scrolls).
     cache: Mutex<std::collections::HashMap<usize, String>>,
     enc: &'static Encoding,
@@ -84,8 +89,19 @@ impl TextFile {
         let len = file.metadata()?.len();
         let mut head = vec![0u8; SNIFF.min(len as usize)];
         file.read_exact(&mut head)?;
-        let (enc, bom) = detect(&head);
-        Ok(TextFile {
+        Ok(TextFile::of(path, Data::File(file), len, &head))
+    }
+
+    /// A text that is in no file of its own: it was packed in `path`.
+    pub fn from_memory(path: &Path, text: Vec<u8>) -> TextFile {
+        let head = text[..text.len().min(SNIFF)].to_vec();
+        let len = text.len() as u64;
+        TextFile::of(path, Data::Memory(text), len, &head)
+    }
+
+    fn of(path: &Path, file: Data, len: u64, head: &[u8]) -> TextFile {
+        let (enc, bom) = detect(head);
+        TextFile {
             path: path.to_path_buf(),
             file,
             cache: Mutex::new(std::collections::HashMap::new()),
@@ -95,7 +111,7 @@ impl TextFile {
             starts: RwLock::new(vec![bom as u64]),
             scanned: AtomicU64::new(bom as u64),
             done: AtomicBool::new(len <= bom as u64),
-        })
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -203,7 +219,15 @@ impl TextFile {
 }
 
 /// Fills `buf` from `file` at `pos`, without moving a shared cursor.
-fn read_at(file: &File, mut buf: &mut [u8], mut pos: u64) -> std::io::Result<()> {
+fn read_at(data: &Data, mut buf: &mut [u8], mut pos: u64) -> std::io::Result<()> {
+    let file = match data {
+        Data::File(f) => f,
+        Data::Memory(t) => {
+            let from = t.get(pos as usize..).and_then(|t| t.get(..buf.len())).ok_or(std::io::ErrorKind::UnexpectedEof)?;
+            buf.copy_from_slice(from);
+            return Ok(());
+        }
+    };
     while !buf.is_empty() {
         #[cfg(windows)]
         let n = std::os::windows::fs::FileExt::seek_read(file, buf, pos)?;
@@ -259,6 +283,11 @@ mod tests {
         let f = TextFile::open(&path).unwrap();
         f.index_all();
         assert_eq!(f.line_count(), 10_000);
+        // (the same from memory)
+        let m = TextFile::from_memory(&path, body.clone().into_bytes());
+        m.index_all();
+        assert_eq!((m.line_count(), m.len()), (f.line_count(), f.len()));
+        [0, 9_999, 10_000, 10_001].iter().for_each(|&i| assert_eq!(m.line(i), f.line(i), "{i}"));
         assert_eq!(f.line(0).unwrap(), "satır 0");
         assert_eq!(f.line(9_999).unwrap(), "satır 9999");
         assert_eq!(f.encoding_name(), "UTF-8");

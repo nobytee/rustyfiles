@@ -50,7 +50,10 @@ Working with an AI coding tool? Point it at [AGENTS.md](AGENTS.md) first: the sa
 - **Tests:** add one for logic that can break (parsing, sorting, file operations). The suites must
   pass.
 
-Once a pull request of yours is merged, you can take the Contributor role on our
+Once a pull request of yours is merged here or in one of the companion projects ([rarchive](https://github.com/gelenmedya/rarchive),
+[hyperdownload](https://github.com/gelenmedya/hyperdownload), [hypertask](https://github.com/gelenmedya/hypertask),
+[inalterm](https://github.com/gelenmedya/inalterm), [hypersnip](https://github.com/gelenmedya/hypersnip),
+[rustyeq](https://github.com/gelenmedya/rustyeq)), you can take the Contributor role on our
 [Discord](https://discord.gg/rustyfiles): connect GitHub to your Discord account, then server name ›
 Linked Roles › Contributor.
 

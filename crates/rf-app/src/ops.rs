@@ -698,7 +698,8 @@ impl FolderView {
         .detach();
     }
 
-    pub(crate) fn paste_to(&mut self, dir: PathBuf, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn paste_to(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let origin = window.window_handle();
         // a cut on this same SFTP server whose items are still coming down: moved on the server now, the download stops
         if rf_win::sftp::is_sftp(&dir) {
             let url = dir.to_string_lossy().into_owned();
@@ -714,22 +715,22 @@ impl FolderView {
                 while crate::shell_view::device_copy_pending() {
                     cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
                 }
-                let _ = this.update(cx, |v, cx| v.paste_now(dir, cx));
+                let _ = this.update(cx, |v, cx| v.paste_now(dir, origin, cx));
             })
             .detach();
             return;
         }
-        self.paste_now(dir, cx);
+        self.paste_now(dir, origin, cx);
     }
 
-    fn paste_now(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+    fn paste_now(&mut self, dir: PathBuf, origin: AnyWindowHandle, cx: &mut Context<Self>) {
         // GetClipboardData can block on a slow source app (delayed rendering).
         let (tx, rx) = oneshot::channel();
         rf_win::sta::run_clipboard(move |owner| {
             let _ = tx.send(rf_win::clipboard::get_files(owner).map_err(|e| log::warn!("paste: {e:#}")).ok().flatten());
         });
         if rf_win::ftp::is_remote(&dir) {
-            // FTP or SFTP: upload the clipboard files, folders with all they hold, then refresh
+            // FTP or SFTP: upload the clipboard files, folders with all they hold (the panes there are read again when it is over)
             let url = dir.to_string_lossy().into_owned();
             cx.spawn(async move |this, cx| {
                 if let Ok(Some((paths, kind))) = rx.await {
@@ -741,11 +742,7 @@ impl FolderView {
                     // The upload a drop makes, with the clipboard's own verb (#1716: a cut pasted onto the server was only copied
                     // there and stayed on this PC); a move deletes the items here once they are all up, and a failure shows in the
                     // Status Center instead of only in the log.
-                    let _ = cx.update(|cx| {
-                        crate::status_center::transfer_then(cx, kind, paths, dir, move |_, cx| {
-                            let _ = this.update(cx, |v, cx| v.refresh(cx));
-                        })
-                    });
+                    let _ = cx.update(|cx| crate::status_center::transfer(cx, kind, paths, dir));
                 }
             })
             .detach();
@@ -829,14 +826,14 @@ impl FolderView {
                     }
                     Some((paths, kind)) => {
                         let cut = paths.clone();
-                        crate::status_center::transfer_then(cx, kind, paths, dir, move |arrived, cx| {
+                        crate::status_center::transfer_paste(cx, origin, kind, paths, dir, move |arrived, cx| {
                             if !arrived.is_empty() {
                                 crate::cut_marks::pasted(kind, &cut);
                             }
                             select(arrived, cx)
                         })
                     }
-                    None => crate::status_center::paste_virtual(cx, dir, select),
+                    None => crate::status_center::paste_virtual_with_owner(cx, Some(origin), dir, select),
                 }
             });
         })
@@ -1596,9 +1593,9 @@ impl FolderView {
             let _ = this.update(cx, |v, cx| match outcome {
                 MenuOutcome::Custom(MENU_PASTE) => {
                     if let Some((paths, kind)) = clip {
-                        crate::status_center::transfer(cx, kind, paths, paste_dir_ui.clone());
+                        crate::status_center::transfer_paste(cx, handle, kind, paths, paste_dir_ui.clone(), |_, _| {});
                     } else if rf_win::vfiles::clipboard_has() {
-                        crate::status_center::paste_virtual(cx, paste_dir_ui.clone(), |_, _| {});
+                        crate::status_center::paste_virtual_with_owner(cx, Some(handle), paste_dir_ui.clone(), |_, _| {});
                     }
                 }
                 MenuOutcome::Rename => {

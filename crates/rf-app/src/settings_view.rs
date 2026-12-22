@@ -6724,6 +6724,13 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 |s, v| s.copy_speed_limit = v,
             ),
         ),
+        card(
+            p,
+            L::List,
+            t!("Kopyalama ve taşıma işlerini sırayla çalıştır"),
+            Some(t!("Yeni kopyalama ve taşıma işleri önceki bitene kadar sırada bekler.")),
+            sw("copy-queue-one", p, s.copy_queue_one, |s, v| s.copy_queue_one = v),
+        ),
     ]);
     part_at(out.len(), Sub::Performance);
     out.extend(vec![

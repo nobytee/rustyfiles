@@ -22,6 +22,8 @@ use image::RgbaImage;
 
 use crate::thumbs::Bgra;
 
+mod matrix;
+
 /// Most bytes of the image resources section read (they hold the thumbnail; a few hundred KB in practice, more with
 /// big ICC profiles or paths).
 const RESOURCES_MAX: u64 = 64 << 20;
@@ -187,7 +189,17 @@ fn merged(f: &mut File, start: u64, hd: &Header, size: u32, profile: Option<&[u8
     };
     let (w, h) = (hd.width as usize, hd.height as usize);
     let step = (w.max(h) / (size as usize * 2)).max(1);
-    let (ow, oh) = (w.div_ceil(step), h.div_ceil(step));
+    // For high precision pane renders keep the original aspect ratio up to
+    // the last fit. Limit extra row reads on very large and very tall files.
+    let detailed = hd.mode == 3 && bytes == 2 && (320..=2048).contains(&size)
+        && w.max(h) > 2048 && w.max(h) <= 8192 && profile.is_some_and(matrix::supported);
+    let (ow, oh) = if detailed {
+        let long = w.max(h);
+        let fit = |n: usize| ((n * 2048 + long / 2) / long).max(1);
+        (fit(w), fit(h))
+    } else {
+        (w.div_ceil(step), h.div_ceil(step))
+    };
     let row_bytes = w * bytes;
 
     f.seek(SeekFrom::Start(start)).ok()?;
@@ -228,9 +240,9 @@ fn merged(f: &mut File, start: u64, hd: &Header, size: u32, profile: Option<&[u8
     let mut out = vec![0u8; ow * oh * planes * if wide { 2 } else { 1 }];
     let mut packed = Vec::new();
     let mut row = vec![0u8; row_bytes];
-    // For small pane previews take two rows per band when the extra decoded
-    // input fits in 32 MiB. Keep sparse reads for very large documents and tiles.
-    let samples = if wide && size >= 320 && h >= 2 * oh && row_bytes * oh * planes <= 32 << 20 { 2 } else { 1 };
+    // The detailed path reads at most 4096 rows per plane. Keep the
+    // smaller extra read budget for the ordinary sparse path.
+    let samples = if wide && size >= 320 && h >= 2 * oh && (detailed || row_bytes * oh * planes <= 32 << 20) { 2 } else { 1 };
     let mut first = vec![0u16; ow];
     for p in 0..planes {
         for oy in 0..oh {
@@ -270,6 +282,13 @@ fn merged(f: &mut File, start: u64, hd: &Header, size: u32, profile: Option<&[u8
     }
 
     if let Some(icc) = profile {
+        if wide && let Some(img) = matrix::convert(icc, &out, ow as u32, oh as u32) {
+            if detailed && size < 2048 {
+                let fit = |n: usize| ((n * size as usize + w.max(h) / 2) / w.max(h)).max(1) as u32;
+                return Some(image::imageops::resize(&img, fit(w), fit(h), image::imageops::FilterType::CatmullRom));
+            }
+            return Some(img);
+        }
         if let Some(rgba) = crate::pane_picture::profile_to_srgb(icc, ow as u32, oh as u32, &out, hd.depth) {
             return RgbaImage::from_raw(ow as u32, oh as u32, rgba);
         }

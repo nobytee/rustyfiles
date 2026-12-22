@@ -27,6 +27,18 @@ pub enum Activity {
     /// The music changed: a new track, or it was paused or played again (any program with a Windows media session: Spotify, a
     /// browser, the Media Player).
     Music { title: String, artist: String, app: String, playing: bool },
+    /// A file operation of the Status Center (a copy, a move, a delete, an extraction, a HyperDownload download) that has run for a
+    /// moment: its title, how far it is (0 to 1, when its engine counts), and whether it runs, ended or failed.
+    Transfer { title: String, fraction: Option<f32>, state: TransferState },
+}
+
+/// Where a [`Activity::Transfer`] stands.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TransferState {
+    Running,
+    Done,
+    /// It failed: the reason.
+    Failed(String),
 }
 
 /// The kind of an activity: one of each kind is kept.
@@ -39,6 +51,7 @@ pub enum Kind {
     Language,
     SafeToRemove,
     Music,
+    Transfer,
 }
 
 impl Activity {
@@ -51,6 +64,7 @@ impl Activity {
             Activity::Language { .. } => Kind::Language,
             Activity::SafeToRemove { .. } => Kind::SafeToRemove,
             Activity::Music { .. } => Kind::Music,
+            Activity::Transfer { .. } => Kind::Transfer,
         }
     }
 }
@@ -60,6 +74,8 @@ pub fn duration_ms(kind: Kind) -> u64 {
     match kind {
         Kind::Volume | Kind::Brightness => 1500,
         Kind::Headset | Kind::Power | Kind::Language | Kind::SafeToRemove | Kind::Music => 3000,
+        // (a running operation is updated about once a second, each time with its time again: it stays while it runs)
+        Kind::Transfer => 3000,
     }
 }
 
@@ -99,6 +115,16 @@ impl Island {
         self.live.insert(0, (a, now_ms + duration_ms(kind)));
         self.closed = false;
         self.turns = 0;
+    }
+
+    /// `a` goes on (a running operation's progress): it takes the place of its kind where that is, with its time again, without coming
+    /// to the front or opening an island the user closed; an activity of a kind not there yet is news, as [`Island::push`].
+    pub fn update(&mut self, a: Activity, now_ms: u64) {
+        let kind = a.kind();
+        match self.live.iter_mut().find(|(x, _)| x.kind() == kind) {
+            Some(slot) => *slot = (a, now_ms + duration_ms(kind)),
+            None => self.push(a, now_ms),
+        }
     }
 
     /// Lets the times run to `now_ms`: what is over goes. True when something went. Nothing goes while expanded.
@@ -218,6 +244,7 @@ pub fn compact_width(kind: Kind) -> f32 {
         Kind::Language => 96.0,
         Kind::Headset | Kind::Power | Kind::SafeToRemove => 240.0,
         Kind::Music => 320.0,
+        Kind::Transfer => 300.0,
     }
 }
 
@@ -238,6 +265,10 @@ pub fn content_width(a: &Activity) -> f32 {
         Activity::Power { percent, low, plugged } => chrome + if *plugged || *low { 92.0 } else { 46.0 } + percent.map_or(0.0, |_| 40.0),
         Activity::SafeToRemove { label, .. } => chrome + 90.0 + letters(label) * 6.5,
         Activity::Music { title, artist, .. } => chrome + letters(title) * 7.5 + letters(artist) * 6.5 + 24.0,
+        // (running: the title, at most about 22 letters of it, then a level bar and the percent)
+        Activity::Transfer { title, state: TransferState::Running, .. } => chrome + letters(title).min(22.0) * 7.5 + 130.0,
+        Activity::Transfer { title, state: TransferState::Done, .. } => chrome + 44.0 + letters(title) * 6.5,
+        Activity::Transfer { title, state: TransferState::Failed(why), .. } => chrome + letters(title) * 7.5 + letters(why) * 6.5,
     };
     w.clamp(MIN_W, MAX_W)
 }
@@ -248,6 +279,7 @@ pub fn expanded_height(kind: Kind) -> f32 {
         Kind::Volume | Kind::Brightness => 96.0,
         Kind::Headset | Kind::Power | Kind::Language | Kind::SafeToRemove => 120.0,
         Kind::Music => 128.0,
+        Kind::Transfer => 120.0,
     }
 }
 
@@ -286,6 +318,47 @@ pub fn target_monitor(front: Option<Rect>, monitors: &[Rect], primary: Rect) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn copying(pct: f32) -> Activity {
+        Activity::Transfer { title: "Copying 3 items".into(), fraction: Some(pct), state: TransferState::Running }
+    }
+
+    #[test]
+    fn a_running_operation_goes_on_in_its_place_without_taking_the_front() {
+        let mut i = Island::new();
+        i.update(copying(0.1), 0);
+        assert_eq!(i.compact().map(Activity::kind), Some(Kind::Transfer), "the first one is news");
+        i.push(Activity::Volume { level: 0.5, muted: false }, 100);
+        i.update(copying(0.2), 200);
+        assert_eq!(i.compact().map(Activity::kind), Some(Kind::Volume), "the volume alert keeps the front");
+        assert_eq!(i.minimal(), Some(&copying(0.2)));
+        // its time starts again with each update: still there long after the first one's 3 s
+        for t in (1000..=9000).step_by(1000) {
+            i.update(copying(t as f32 / 10_000.0), t);
+            i.tick(t);
+        }
+        assert!(i.live.iter().any(|(a, _)| a.kind() == Kind::Transfer));
+    }
+
+    #[test]
+    fn an_update_does_not_open_an_island_the_user_closed() {
+        let mut i = Island::new();
+        i.update(copying(0.1), 0);
+        i.cycle(10);
+        assert_eq!(i.form(), Form::Hidden);
+        i.update(copying(0.5), 1000);
+        assert_eq!(i.form(), Form::Hidden);
+        i.push(Activity::Transfer { title: "Copying 3 items".into(), fraction: None, state: TransferState::Done }, 2000);
+        assert_eq!(i.form(), Form::Compact, "the end is news");
+    }
+
+    #[test]
+    fn a_running_operation_s_width_does_not_grow_with_a_long_title() {
+        let short = content_width(&Activity::Transfer { title: "x".repeat(22), fraction: Some(0.5), state: TransferState::Running });
+        let long = content_width(&Activity::Transfer { title: "x".repeat(200), fraction: Some(0.5), state: TransferState::Running });
+        assert_eq!(short, long);
+        assert!(long <= MAX_W);
+    }
 
     #[test]
     fn a_volume_alert_lasts_a_second_and_a_half_after_the_last_change() {

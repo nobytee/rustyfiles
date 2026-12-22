@@ -15,7 +15,7 @@ use std::time::Instant;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use futures::StreamExt as _;
 use gpui_kit::*;
-use rf_win::dock::hyperisland::Activity;
+use rf_win::dock::hyperisland::{Activity, TransferState};
 use rf_win::sysstatus::bluetooth::Device;
 use rf_win::sysstatus::power::BatterySnapshot;
 use rf_win::shellhost::appcmd::{Shell, shell_now};
@@ -163,8 +163,68 @@ fn keep_cover(now: &MediaSession) -> bool {
     changed
 }
 
+/// After how long a running operation shows: a quick copy does not flash the island.
+pub const TRANSFER_AFTER_MS: u64 = 1200;
+
+/// What HyperIsland knows of the Status Center's operations between two of its changes.
+#[derive(Debug, Default)]
+pub struct TransferWatch {
+    /// The newest running operation and when it was first seen so (ms).
+    seen: Option<(u64, u64)>,
+    /// The operation the island shows, and its title (for its end).
+    shown: Option<(u64, String)>,
+}
+
+/// The Status Center changed: `running` is its newest running operation (id, title, percent), `phase` tells what became of an
+/// operation by its id. An operation that has run [`TRANSFER_AFTER_MS`] shows and goes on in its place; its end is news (done or
+/// failed; a cancel by the user is not, it fades with its time); a failure of one that was seen running is news even if it was too
+/// quick to show.
+pub fn transfer_news(
+    w: &mut TransferWatch,
+    running: Option<(u64, String, Option<u32>)>,
+    phase: impl Fn(u64) -> Option<crate::status_center::OpPhase>,
+    now_ms: u64,
+) -> Vec<Event> {
+    use crate::status_center::OpPhase;
+    let mut out = Vec::new();
+    let newest = running.as_ref().map(|r| r.0);
+    if let Some((id, title)) = w.shown.clone()
+        && newest != Some(id)
+    {
+        w.shown = None;
+        match phase(id) {
+            Some(OpPhase::Done) => out.push(Event::Push(Activity::Transfer { title, fraction: Some(1.0), state: TransferState::Done })),
+            Some(OpPhase::Failed(why)) => out.push(Event::Push(Activity::Transfer { title, fraction: None, state: TransferState::Failed(why) })),
+            _ => {}
+        }
+    } else if let Some((id, _)) = w.seen
+        && newest != Some(id)
+        && let Some(OpPhase::Failed(why)) = phase(id)
+    {
+        out.push(Event::Push(Activity::Transfer { title: crate::t!("İşlem başarısız oldu").to_string(), fraction: None, state: TransferState::Failed(why) }));
+    }
+    match running {
+        Some((id, title, pct)) => {
+            let first = match w.seen {
+                Some((s, at)) if s == id => at,
+                _ => {
+                    w.seen = Some((id, now_ms));
+                    now_ms
+                }
+            };
+            if now_ms.saturating_sub(first) >= TRANSFER_AFTER_MS {
+                w.shown = Some((id, title.clone()));
+                out.push(Event::Update(Activity::Transfer { title, fraction: pct.map(|p| p.min(100) as f32 / 100.0), state: TransferState::Running }));
+            }
+        }
+        None => w.seen = None,
+    }
+    out
+}
+
 /// The subscriptions; dropping them stops every source.
 pub struct Sources {
+    _ops: Option<gpui_kit::Subscription>,
     _audio: Subscription,
     _watch: Subscription,
     _power: Subscription,
@@ -259,12 +319,66 @@ pub fn start(cx: &mut App) -> Sources {
             cx.update(|cx| super::apply(event, cx));
         }
     });
-    Sources { _audio: audio_sub, _watch: watch, _power: power_sub, _bluetooth: bt_sub, media: media_watch, _pump: pump }
+    // the Status Center's operations: it tells of each change (a report, a pause, the end), and once a second while one runs
+    let mut transfers = TransferWatch::default();
+    let ops = cx.try_global::<crate::status_center::OpsGlobal>().map(|g| g.0.clone()).map(|ops| {
+        cx.observe(&ops, move |ops, cx| {
+            let o = ops.read(cx);
+            let events = transfer_news(&mut transfers, o.newest_running(), |id| o.summary(id).map(|s| s.1), clock_ms());
+            for e in events {
+                super::apply(e, cx);
+            }
+        })
+    });
+    Sources { _ops: ops, _audio: audio_sub, _watch: watch, _power: power_sub, _bluetooth: bt_sub, media: media_watch, _pump: pump }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{UserChange, brightness_alert, brightness_changed, headset_connected, music_alert, power_alert, user_caused, volume_alert};
+    use super::{TRANSFER_AFTER_MS, TransferWatch, UserChange, brightness_alert, brightness_changed, headset_connected, music_alert, power_alert, transfer_news, user_caused, volume_alert};
+    use crate::dock::hyperisland::Event;
+    use crate::status_center::OpPhase;
+
+    fn run(id: u64, pct: u32) -> Option<(u64, String, Option<u32>)> {
+        Some((id, format!("op {id}"), Some(pct)))
+    }
+
+    #[test]
+    fn an_operation_shows_after_a_moment_and_its_end_is_news() {
+        let mut w = TransferWatch::default();
+        let running = |_| Some(OpPhase::Running);
+        assert!(transfer_news(&mut w, run(1, 0), running, 0).is_empty(), "not at once");
+        assert!(transfer_news(&mut w, run(1, 10), running, TRANSFER_AFTER_MS - 1).is_empty());
+        let e = transfer_news(&mut w, run(1, 40), running, TRANSFER_AFTER_MS);
+        assert_eq!(e, vec![Event::Update(Activity::Transfer { title: "op 1".into(), fraction: Some(0.4), state: TransferState::Running })]);
+        let e = transfer_news(&mut w, None, |_| Some(OpPhase::Done), TRANSFER_AFTER_MS + 500);
+        assert_eq!(e, vec![Event::Push(Activity::Transfer { title: "op 1".into(), fraction: Some(1.0), state: TransferState::Done })]);
+        assert!(transfer_news(&mut w, None, |_| Some(OpPhase::Done), TRANSFER_AFTER_MS + 900).is_empty(), "the end is told once");
+    }
+
+    #[test]
+    fn a_quick_operation_shows_nothing_unless_it_failed_and_a_cancel_is_no_news() {
+        let mut w = TransferWatch::default();
+        transfer_news(&mut w, run(1, 0), |_| Some(OpPhase::Running), 0);
+        assert!(transfer_news(&mut w, None, |_| Some(OpPhase::Done), 300).is_empty(), "a quick copy does not flash");
+        transfer_news(&mut w, run(2, 0), |_| Some(OpPhase::Running), 1000);
+        let e = transfer_news(&mut w, None, |_| Some(OpPhase::Failed("disk full".into())), 1200);
+        assert!(matches!(&e[..], [Event::Push(Activity::Transfer { state: TransferState::Failed(why), .. })] if why == "disk full"));
+        transfer_news(&mut w, run(3, 0), |_| Some(OpPhase::Running), 5000);
+        transfer_news(&mut w, run(3, 50), |_| Some(OpPhase::Running), 5000 + TRANSFER_AFTER_MS);
+        assert!(transfer_news(&mut w, None, |_| Some(OpPhase::Cancelled), 9000).is_empty());
+    }
+
+    #[test]
+    fn a_newer_operation_takes_over_after_its_own_moment() {
+        let mut w = TransferWatch::default();
+        transfer_news(&mut w, run(1, 0), |_| Some(OpPhase::Running), 0);
+        transfer_news(&mut w, run(1, 20), |_| Some(OpPhase::Running), 2000);
+        // a second copy starts: the island waits for it to run a moment too
+        assert!(transfer_news(&mut w, run(2, 0), |_| Some(OpPhase::Running), 2500).is_empty());
+        let e = transfer_news(&mut w, run(2, 30), |_| Some(OpPhase::Running), 2500 + TRANSFER_AFTER_MS);
+        assert!(matches!(&e[..], [Event::Update(Activity::Transfer { state: TransferState::Running, .. })]));
+    }
     use rf_win::shellhost::appcmd::Shell;
     use rf_win::sysstatus::media::MediaSession;
 
@@ -292,7 +406,7 @@ mod tests {
         assert!(!brightness_alert(Shell::Explorer));
         assert!(!brightness_alert(Shell::Foreign));
     }
-    use rf_win::dock::hyperisland::Activity;
+    use rf_win::dock::hyperisland::{Activity, TransferState};
     use rf_win::sysstatus::bluetooth::Device;
     use rf_win::sysstatus::power::from_status;
 

@@ -709,14 +709,14 @@ fn open_panel(id: PanelId, cx: &mut App) {
     let is_grown = grown.is_some();
     cx.spawn(async move |cx| {
         rf_win::window::set_dark_mode(hwnd, dark);
+        geo::prepare_panel_window(hwnd);
+        geo::show_at(hwnd, rect);
         if is_grown {
-            // the window's region is the island's rectangle (or where the glass is) before the window is shown (the styling and the
-            // region are window calls: made here, with nothing of the app borrowed, like the showing below)
+            // Applied after `show_at` so `SetWindowRgn` targets the already-visible, already-sized frameless window.
             if let Some(prepare_window) = cx.update(grow_host::before_show) {
                 prepare_window();
             }
         }
-        geo::show_at(hwnd, rect);
         // (the quiet kind: no tap of the Alt key into the window that is in front; the click that opened the panel was ours)
         rf_win::window::bring_to_front_quietly(hwnd);
         if is_grown && let Some(island) = cx.update(|cx| grow_host::island_to_raise(cx)) {

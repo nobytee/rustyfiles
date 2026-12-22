@@ -404,7 +404,7 @@ extension SettingsContent {
                     get: { AppSettings.globalHotKey }, set: { AppSettings.globalHotKey = $0 })),
             .card(
                 title: "HyperSearch",
-                detail: String(localized: "A search field over whatever app is in front: it finds files and folders by name. Return opens the item, ⌘Return shows it in its folder."),
+                detail: String(localized: "A search field over whatever app is in front: it finds apps, files and folders by name. Return opens the item or starts the app, ⌘Return shows it in its folder."),
                 icon: "search",
                 control: .toggle(get: { AppSettings.hyperSearch }, set: { AppSettings.hyperSearch = $0 })),
             .card(
@@ -472,7 +472,7 @@ extension SettingsContent {
                 control: .toggle(get: { AppSettings.scriptState }, set: { AppSettings.scriptState = $0 })),
             .section(String(localized: "Settings and files")),
             .card(
-                title: String(localized: "Settings file"), detail: nil, icon: "file-cog",
+                title: String(localized: "Settings file"), detail: String(localized: "Export all settings to a file, or import them from one."), icon: "file-cog",
                 control: .buttons([
                     (String(localized: "Export…"), { SettingsFile.export() }),
                     (String(localized: "Import…"), { SettingsFile.importFile() }),

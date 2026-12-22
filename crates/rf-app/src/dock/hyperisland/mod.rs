@@ -33,6 +33,8 @@ pub use view::HyperView;
 pub enum Event {
     /// Something happened: it takes the compact place.
     Push(Activity),
+    /// Something goes on (a running operation's progress): it keeps its place (`Island::update`).
+    Update(Activity),
     /// The double click: the next activity comes round (closed included).
     Cycle,
     /// The click: the compact activity opens.
@@ -165,6 +167,7 @@ pub fn apply(event: Event, cx: &mut App) {
     let Some(h) = hyper_mut(cx) else { return };
     match event {
         Event::Push(a) => h.model.push(a, now),
+        Event::Update(a) => h.model.update(a, now),
         Event::Cycle => h.model.cycle(now),
         Event::Expand => h.model.expand(),
         Event::Collapse => h.model.collapse(now),

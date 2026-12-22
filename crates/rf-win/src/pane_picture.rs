@@ -94,19 +94,51 @@ fn embedded_profile(factory: &IWICImagingFactory, frame: &IWICBitmapFrameDecode)
             contexts.push(Some(factory.CreateColorContext()?));
         }
         frame.GetColorContexts(&mut contexts, &mut count)?;
-        Ok(contexts.into_iter().take(count as usize).flatten().find(|c| c.GetType() == Ok(WICColorContextProfile)))
+
+        // EXIF sRGB is useful for selecting the photo scaler, but never overrides an ICC.
+        let mut exif = None;
+        for context in contexts.into_iter().take(count as usize).flatten() {
+            if context.GetType() == Ok(WICColorContextProfile) {
+                return Ok(Some(context));
+            }
+            if context.GetType() == Ok(windows::Win32::Graphics::Imaging::WICColorContextExifColorSpace)
+                && context.GetExifColorSpace() == Ok(1)
+            {
+                exif = Some(context);
+            }
+        }
+        Ok(exif)
+    }
+}
+
+// WIC can change channel values even when converting the Windows standard
+// sRGB profile to EXIF sRGB. Match the whole profile, never its display name.
+fn already_srgb(profile: &IWICColorContext) -> bool {
+    use sha2::{Digest, Sha256};
+    unsafe {
+        if profile.GetType() == Ok(windows::Win32::Graphics::Imaging::WICColorContextExifColorSpace) {
+            return profile.GetExifColorSpace() == Ok(1);
+        }
+        let mut bytes = [0; 3144];
+        let mut len = 0;
+        profile.GetProfileBytes(&mut bytes, &mut len).is_ok() && len as usize == bytes.len()
+            && format!("{:x}", Sha256::digest(bytes)) == "2b3aa1645779a9e634744faf9b01e9102b0c9b88fd6deced7934df86b949af7e"
     }
 }
 
 fn document_profile(factory: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, path: &Path) -> Option<IWICColorContext> {
-    embedded_profile(factory, frame).ok().flatten().or_else(|| unsafe {
+    let embedded = embedded_profile(factory, frame).ok().flatten();
+    if embedded.as_ref().is_some_and(|c| unsafe { c.GetType() == Ok(WICColorContextProfile) }) {
+        return embedded;
+    }
+    (|| unsafe {
         if !path.extension()?.eq_ignore_ascii_case("webp") {
             return None;
         }
         let profile = factory.CreateColorContext().ok()?;
         profile.InitializeFromMemory(&webp_profile(path)?).ok()?;
         Some(profile)
-    })
+    })().or(embedded)
 }
 
 // The camera and Photoshop readers have already unpacked their pixels. Keep the source
@@ -258,6 +290,8 @@ pub fn decode(path: &Path, size: u32) -> anyhow::Result<Bgra> {
         let (tw, th) = if orientation >= 5 { (sh, sw) } else { (sw, sh) };
         let mut src: IWICBitmapSource = frame.cast()?;
         let profile = document_profile(&factory, &frame, path);
+        let srgb = profile.as_ref().is_some_and(already_srgb);
+        let profile = profile.filter(|_| !srgb);
         if fw.max(fh) > 2048 && size <= 2048
             && let Some(profile) = &profile
             && let Some(picture) = photo_preview(&factory, profile, &src, (fw, fh), (tw, th), orientation)
@@ -265,9 +299,28 @@ pub fn decode(path: &Path, size: u32) -> anyhow::Result<Bgra> {
             return Ok(picture);
         }
         if (tw, th) != (fw, fh) {
-            let scaler = factory.CreateBitmapScaler()?;
-            scaler.Initialize(&src, tw, th, WICBitmapInterpolationModeFant)?;
-            src = scaler.cast()?;
+            // A JPEG decoder can subsample before WIC filters the image. For ordinary
+            // sRGB photos, request full resolution scanlines before the final fit.
+            let fine = || -> Option<IWICBitmapSource> {
+                use windows::Win32::Graphics::Imaging::{GUID_WICPixelFormat24bppBGR, GUID_WICPixelFormat24bppRGB};
+                let format = src.GetPixelFormat().ok()?;
+                if !srgb || (format != GUID_WICPixelFormat24bppBGR && format != GUID_WICPixelFormat24bppRGB)
+                    || fw.max(fh) > 16384 || u64::from(fw) * u64::from(fh) > 52_000_000 {
+                    return None;
+                }
+                let rgb = factory.CreateFormatConverter().ok()?;
+                rgb.Initialize(&src, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+                let fit = factory.CreateBitmapScaler().ok()?;
+                fit.Initialize(&rgb, tw, th, windows::Win32::Graphics::Imaging::WICBitmapInterpolationModeHighQualityCubic).ok()?;
+                fit.cast().ok()
+            };
+            src = if let Some(fitted) = fine() {
+                fitted
+            } else {
+                let scaler = factory.CreateBitmapScaler()?;
+                scaler.Initialize(&src, tw, th, WICBitmapInterpolationModeFant)?;
+                scaler.cast()?
+            };
         }
         if orientation != 1 {
             let rotator = factory.CreateBitmapFlipRotator()?;
@@ -406,6 +459,19 @@ mod tests {
         let _ = std::fs::remove_file(path);
         assert_eq!((b.width, b.height), (1024, 1));
         assert!(at(&b, 512, 0).0.abs_diff(188) <= 2);
+    }
+
+    #[test]
+    fn exif_srgb_is_an_identity_but_uncalibrated_is_not() {
+        ensure_com();
+        unsafe {
+            let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap();
+            for space in [1, 65535] {
+                let context = factory.CreateColorContext().unwrap();
+                context.InitializeFromExifColorSpace(space).unwrap();
+                assert_eq!(already_srgb(&context), space == 1);
+            }
+        }
     }
 
     #[test]

@@ -176,7 +176,7 @@ fn animated(bytes: &[u8], format: image::ImageFormat, max_side: u32) -> Option<V
 }
 
 fn with_image_crate(bytes: &[u8], max_side: u32) -> anyhow::Result<Decoded> {
-    with_image_crate_oriented(bytes, max_side, 1, shrink)
+    with_image_crate_frames(bytes, max_side, 1, shrink, true, true)
 }
 
 fn with_image_crate_oriented(
@@ -185,7 +185,7 @@ fn with_image_crate_oriented(
     default_orientation: u8,
     resize: fn(RgbaImage, u32) -> RgbaImage,
 ) -> anyhow::Result<Decoded> {
-    with_image_crate_frames(bytes, max_side, default_orientation, resize, true)
+    with_image_crate_frames(bytes, max_side, default_orientation, resize, true, false)
 }
 
 /// [`with_image_crate_oriented`]; with `animate` false an animation gives its first frame alone and no other is decoded (a
@@ -196,6 +196,7 @@ fn with_image_crate_frames(
     default_orientation: u8,
     resize: fn(RgbaImage, u32) -> RgbaImage,
     animate: bool,
+    manage_jpeg: bool,
 ) -> anyhow::Result<Decoded> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     reader.limits(decode_limits());
@@ -206,9 +207,24 @@ fn with_image_crate_frames(
     }
     let mut dec = reader.into_decoder()?;
     let (orientation, exif) = dec.exif_metadata().ok().flatten().map(|r| exif_fields(&r, default_orientation)).unwrap_or((default_orientation, Vec::new()));
+    // DirectLook decodes JPEGs here, bypassing the pane's colour transform (#2171).
+    let profile = if manage_jpeg && format == image::ImageFormat::Jpeg && dec.color_type() == image::ColorType::Rgb8 {
+        dec.icc_profile().ok().flatten().filter(|p| p.get(16..20) == Some(b"RGB "))
+    } else {
+        None
+    };
     let img = orient(DynamicImage::from_decoder(dec)?, orientation);
     let (width, height) = (img.width(), img.height());
-    Ok(Decoded { source: DecodedSource::Image, frames: vec![(to_bgra(resize(img.into_rgba8(), max_side)), 0)], orientation, exif, width, height })
+    let mut fitted = resize(img.into_rgba8(), max_side);
+    if let Some(profile) = profile {
+        // Only transform the fitted pixels. A broken profile still leaves a usable picture.
+        let (w, h) = fitted.dimensions();
+        let rgb = DynamicImage::ImageRgba8(fitted).into_rgb8();
+        fitted = crate::pane_picture::profile_to_srgb(&profile, w, h, rgb.as_raw(), 8)
+            .and_then(|pixels| RgbaImage::from_raw(w, h, pixels))
+            .unwrap_or_else(|| DynamicImage::ImageRgb8(rgb).into_rgba8());
+    }
+    Ok(Decoded { source: DecodedSource::Image, frames: vec![(to_bgra(fitted), 0)], orientation, exif, width, height })
 }
 
 /// An SVG file's picture for a thumbnail, at most `size` on its long side (resvg, the reader the preview uses). `None` for a file
@@ -701,7 +717,7 @@ pub(crate) fn own_picture_thumbnail(path: &Path, size: u32) -> Option<Bgra> {
         return None;
     }
     let bytes = std::fs::read(path).ok()?;
-    let decoded = with_image_crate_frames(&bytes, size, 1, shrink, false).or_else(|_| wic(path, size)).ok()?;
+    let decoded = with_image_crate_frames(&bytes, size, 1, shrink, false, false).or_else(|_| wic(path, size)).ok()?;
     decoded.frames.into_iter().next().map(|(b, _)| b)
 }
 
@@ -738,7 +754,13 @@ fn decode_full_with_orientation(
         return svg(&bytes, max_side);
     }
     if !raw {
-        if let Ok(d) = with_image_crate(&bytes, max_side) {
+        let decoded = if shell_fallback.is_some() {
+            with_image_crate(&bytes, max_side)
+        } else {
+            // Keep the converter's original samples.
+            with_image_crate_oriented(&bytes, max_side, 1, shrink)
+        };
+        if let Ok(d) = decoded {
             return Ok(d);
         }
     }
@@ -957,6 +979,24 @@ mod tests {
     }
 
     #[test]
+    fn directlook_converts_a_linear_jpeg_but_keeps_the_converter_samples() {
+        use image::ImageEncoder;
+        let png = png::Decoder::new(Cursor::new(include_bytes!("../../tests/data/linear16.png"))).read_info().unwrap();
+        let mut bytes = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut bytes);
+        encoder.set_icc_profile(png.info().icc_profile.as_ref().unwrap().to_vec()).unwrap();
+        encoder.write_image(&[128; 16 * 8 * 3], 16, 8, image::ExtendedColorType::Rgb8).unwrap();
+
+        let preview = with_image_crate(&bytes, 8).unwrap();
+        let frame = &preview.frames[0].0;
+        assert_eq!((preview.width, preview.height, frame.width, frame.height), (16, 8, 8, 4));
+        assert!(frame.data[2].abs_diff(188) <= 2);
+        assert_eq!(frame.data[3], 255);
+        let original = with_image_crate_oriented(&bytes, u32::MAX, 1, shrink).unwrap();
+        assert!(original.frames[0].0.data[2].abs_diff(128) <= 1);
+    }
+
+    #[test]
     fn raw_scan_recovers_from_a_broken_larger_jpeg_and_keeps_orientation() {
         let mut broken = Vec::new();
         image::codecs::jpeg::JpegEncoder::new(&mut broken).encode(&[90; 96 * 72], 96, 72, image::ExtendedColorType::L8).unwrap();
@@ -1031,9 +1071,9 @@ mod tests {
                 enc.encode_frame(frame).unwrap();
             }
         }
-        let all = with_image_crate_frames(&gif, 64, 1, shrink, true).unwrap();
+        let all = with_image_crate_frames(&gif, 64, 1, shrink, true, false).unwrap();
         assert_eq!(all.frames.len(), 6);
-        let one = with_image_crate_frames(&gif, 64, 1, shrink, false).unwrap();
+        let one = with_image_crate_frames(&gif, 64, 1, shrink, false, false).unwrap();
         assert_eq!(one.frames.len(), 1);
         assert_eq!((one.width, one.height), (16, 12));
         // named as a PNG, the way Windows gives no thumbnail for it and ours is asked

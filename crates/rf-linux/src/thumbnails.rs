@@ -352,6 +352,11 @@ fn thumbnail_in(root: &Path, path: &Path, size: u32) -> Option<Bgra> {
     let (_, px) = bucket(size);
     let made = if decodable(path) {
         open_oriented(path).ok().map(|i| fit(i, px))
+    } else if let Some(p) = rf_mesh::thumbnail(path, px) {
+        // an STL or OBJ model
+        let mut data = p.data;
+        data.chunks_exact_mut(4).for_each(|c| c.swap(0, 2));
+        image::RgbaImage::from_raw(p.width, p.height, data)
     } else if has_system_thumbnailer(path) {
         run_thumbnailer(path, px).map(|i| fit(i, px)).filter(|i| i.width() > 0)
     } else {
@@ -364,7 +369,7 @@ fn thumbnail_in(root: &Path, path: &Path, size: u32) -> Option<Bgra> {
 /// Whether a file with this extension can get a thumbnail.
 pub fn has_provider(ext: &str) -> bool {
     let p = Path::new("x").with_extension(ext);
-    decodable(&p) || has_system_thumbnailer(&p)
+    decodable(&p) || rf_mesh::handles(&p) || has_system_thumbnailer(&p)
 }
 
 #[cfg(test)]

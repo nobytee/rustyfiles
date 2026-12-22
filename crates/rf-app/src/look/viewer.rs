@@ -192,6 +192,11 @@ mod tests {
         assert_eq!(pick(&probe("afis.cdr", b"PK\x03\x04\x14\0\0\x08")).name(), "image");
         assert_eq!(pick(&probe("logo.ai", b"%PDF-1.6\n%")).name(), "pdf");
         assert_eq!(pick(&probe("logo.eps", b"\xC5\xD0\xD3\xC6\x20\0\0\0")).name(), "image");
+        // 3D models by what is in them: a compiler writes `.obj` files too, and `.stl` is also a subtitle format
+        assert_eq!(pick(&probe("parca.stl", b"solid parca\n facet normal 0 0 1\n")).name(), "model");
+        assert_eq!(pick(&probe("parca.stl", &[0; 200])).name(), "model");
+        assert_eq!(pick(&probe("kup.obj", b"# Blender\nmtllib kup.mtl\nv 1 1 1\n")).name(), "model");
+        assert_eq!(pick(&probe("main.obj", b"\x64\x86\x03\0\0\0\0\0\x12\x34")).name(), "hex");
         // a macOS "._" sidecar named like a design is not one
         assert_eq!(pick(&probe("._afis.cdr", b"\0\x05\x16\x07\0\x02\0\0")).name(), "hex");
     }

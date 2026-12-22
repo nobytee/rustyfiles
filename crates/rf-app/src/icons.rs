@@ -247,7 +247,8 @@ pub fn may_have_thumbnail(e: &Entry) -> bool {
         && !e.is_cloud_placeholder()
         && !has_sure_thumbnail(e)
         && category(e) != Category::Executable
-        && (rf_win::thumbs::has_provider(&e.ext) || PACKAGED_PROVIDERS.contains(&&*e.ext))
+        // (obj: a 3D model gets its picture from rf-mesh; a compiler's object file has none and keeps its icon)
+        && (&*e.ext == "obj" || rf_win::thumbs::has_provider(&e.ext) || PACKAGED_PROVIDERS.contains(&&*e.ext))
 }
 
 /// Types whose thumbnail provider comes inside a packaged (MSIX) app: the registry the provider check reads does not name it, but

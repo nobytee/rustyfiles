@@ -206,6 +206,13 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
         let _ = std::fs::create_dir_all(stand_in_dir());
         let _ = if path.file_name().is_some_and(|n| n == "folder") { std::fs::create_dir(path) } else { std::fs::write(path, b"") };
     }
+    // STL and OBJ models, drawn here: Windows has no thumbnail provider for them unless a program brought one. (OBJ is asked as
+    // `ThumbnailOnly`: most files of that name are a compiler's, which the first bytes tell.)
+    if matches!(kind, Kind::Thumbnail | Kind::ThumbnailOnly)
+        && let Some(p) = rf_mesh::thumbnail(path, size)
+    {
+        return Ok(Bgra { width: p.width, height: p.height, data: p.data });
+    }
     if matches!(kind, Kind::Thumbnail) {
         if let Some(b) = design_thumbnail(path, size) {
             return Ok(b);

@@ -7716,6 +7716,7 @@ dependencies = [
  "rf-elevate",
  "rf-i18n",
  "rf-linux",
+ "rf-mesh",
  "rf-nearby",
  "rf-player",
  "rf-settings",
@@ -7887,6 +7888,7 @@ dependencies = [
  "rayon",
  "rf-convert",
  "rf-core",
+ "rf-mesh",
  "roxmltree 0.20.0",
  "russh",
  "russh-sftp",
@@ -7896,6 +7898,14 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "zip",
+]
+
+[[package]]
+name = "rf-mesh"
+version = "1.3.3"
+dependencies = [
+ "memchr",
+ "rayon",
 ]
 
 [[package]]
@@ -7989,6 +7999,7 @@ dependencies = [
  "rf-convert",
  "rf-core",
  "rf-glass",
+ "rf-mesh",
  "rf-shellguard",
  "rf-startup",
  "roxmltree 0.20.0",

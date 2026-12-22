@@ -3641,5 +3641,12 @@ pub const EN: &[(&str, &str)] = &[
     ("Başlat panelinin ya da Dock menüsünün güç menüsünde Yeniden başlat ya da Kapat seçilince onay adımı atlanır", "Skip the confirmation step when choosing Restart or Shut down in the power menu of the Start panel or Dock menu"),
     // Opt-in right-to-left languages (issue 2481, discussion 4246)
     ("Sağdan sola yerleşim yeni: bazı yerler henüz soldan sağa okunabilir.", "The right-to-left layout is new: some places may still read left to right."),
+    // DirectLook: 3D models (STL, OBJ)
+    ("Bu 3B model açılamadı", "This 3D model could not be opened"),
+    ("Dosya önizleme için çok büyük", "The file is too big for a preview"),
+    ("Dosyada üçgen yok", "The file has no triangles"),
+    ("üçgen", "triangles"),
+    ("Görünümü sıfırla", "Reset the view"),
+    ("Yukarı eksenini değiştir (Y/Z)", "Swap the up axis (Y/Z)"),
 ];
 

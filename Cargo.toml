@@ -56,8 +56,8 @@ regex = "1"
 proptest = { version = "1", default-features = false, features = ["std"] }
 rf-archive = { path = "crates/rf-archive" }
 rf-convert = { path = "crates/rf-convert" }
-# The 3D models: a repository of its own beside this one, as other viewers use it too.
-rf-mesh = { path = "../engine" }
+# The 3D models: a repository of its own, as other viewers use it too. A fixed commit, so that a build is the same tomorrow.
+rf-mesh = { git = "https://github.com/nobytee/Rusty3D", rev = "d0188081f1a6c992dbc575aec6f88678b36c0562" }
 tar = { version = "0.4", default-features = false }
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 zstd = { version = "0.14", default-features = false, features = ["zstdmt"] }
